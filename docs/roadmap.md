@@ -225,9 +225,10 @@ section records the state of the hosted project and of the content runs.
 
 - **Hosted Supabase project.** Apply schema changes by hand, as a file in `backend/database/migrations/`. Every file
   there has been run on it, as of 2026-10-04: the `era` column, `saved_articles`, search with autocomplete (era included
-  in `search_vector`), account deletion and `article_reports`. Not yet: `2026-10-scheduled-publishing.sql`, which needs
-  pg_cron enabled under Database > Extensions first; after it, withdraw an article by setting its `status` to
-  `withdrawn` in the table editor. Read reports in the table editor (`article_reports`),
+  in `search_vector`), account deletion and `article_reports`. So has `2026-10-scheduled-publishing.sql`, on
+  2026-12-23: withdraw an article by setting its `status` to `withdrawn` in the table editor. Not yet:
+  `2026-12-private-article-files.sql`; until it is run, anyone holding the app's public key can list the `articles`
+  bucket and read a scheduled or withdrawn story there. Read reports in the table editor (`article_reports`),
   newest first. An era label with a dash, like Nalanda's "427 CE - 1400 CE", still finds nothing from "Browse by era":
   search reads " - 1400" as "not 1400". `python scrapper/reprocess_articles.py --eras-only` gives every article an
   era from the controlled list (launch plan L16 runs it on the hosted project). Supabase permanently
