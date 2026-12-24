@@ -3,13 +3,15 @@ LLM-powered article generation for the BharatVerse content pipeline.
 
 Turns raw ScrapedContent into a structured, citable Article by prompting
 an LLM (via common.llm_provider) for the creative parts (title, summary,
-sections, tags) while this module derives everything else -- citations,
-reading time, content assembly -- directly from the scraped source data
-rather than trusting the LLM to produce it accurately.
+sections, tags) and which sources it used, while this module derives
+everything else -- the citations themselves, reading time, content assembly --
+directly from the scraped source data rather than trusting the LLM to produce
+it accurately.
 """
 
 import logging
 from datetime import date, datetime, timezone
+from urllib.parse import unquote
 
 import json_repair
 
@@ -76,6 +78,8 @@ expanding sections that are thin.
 3-6 relevant lowercase, hyphenated tags (e.g. "mauryan-empire", "ancient-india").
 One "era": the period this article is mostly about, copied exactly from this list (oldest first) --
 {eras}. Pick the closest one; never write a label that is not on the list.
+"sources": the URL of every source above that the article takes facts from, copied exactly. Leave out a source that is
+off-topic or that you did not use.
 </structure_requirements>
 
 <task>
@@ -93,7 +97,8 @@ or any text before or after the JSON.
     {{"heading": "...", "content": "..."}}
   ],
   "tags": ["...", "..."],
-  "era": "..."
+  "era": "...",
+  "sources": ["https://..."]
 }}
 </output_format>"""
 
@@ -106,6 +111,9 @@ REVISION_PROMPT_TEMPLATE = """<source_material>
 {summary}
 
 {sections}
+
+Sources listed:
+{sources}
 </current_draft>
 
 <editors_feedback>
@@ -131,6 +139,8 @@ only if it doesn't require rewriting the section around it. Keep the 1500-2000 w
 the section structure, and the voice unless an issue specifically requires changing them.
 The "era" is the period the article is mostly about, copied exactly from this list (oldest
 first): {eras}.
+"sources" is the article's source list: the URL of every source above that it takes facts from, copied
+exactly. Leave out a source that the editor calls irrelevant, along with anything taken only from it.
 </task>
 
 <output_format>
@@ -143,7 +153,8 @@ or any text before or after the JSON.
     {{"heading": "...", "content": "..."}}
   ],
   "tags": ["...", "..."],
-  "era": "..."
+  "era": "...",
+  "sources": ["https://..."]
 }}
 </output_format>"""
 
@@ -221,7 +232,7 @@ class ArticleGenerator:
             summary=parsed["summary"],
             content=content,
             sections=sections,
-            citations=self._build_citations(scraped_content),
+            citations=self._build_citations(scraped_content, parsed.get("sources"), default_urls=[]),
             publication_date=publication_date,
             reading_time_minutes=max(1, round(word_count / WORDS_PER_MINUTE)),
             tags=list(parsed.get("tags", [])),
@@ -262,7 +273,8 @@ class ArticleGenerator:
             summary=parsed["summary"],
             content=content,
             sections=sections,
-            citations=self._build_citations(scraped_content),
+            citations=self._build_citations(
+                scraped_content, parsed.get("sources"), default_urls=[c.source_url for c in article.citations]),
             publication_date=article.publication_date,
             reading_time_minutes=max(1, round(word_count / WORDS_PER_MINUTE)),
             tags=list(parsed.get("tags", [])),
@@ -307,6 +319,7 @@ class ArticleGenerator:
             title=article.title,
             summary=article.summary,
             sections=sections,
+            sources="\n".join(c.source_url for c in article.citations),
             source_text=build_source_text(scraped_content),
             eras=_ERA_LIST,
         )
@@ -357,12 +370,17 @@ class ArticleGenerator:
             )
         return sections
 
-    def _build_citations(self, scraped_content: list[ScrapedContent]) -> list[Citation]:
+    def _build_citations(
+        self, scraped_content: list[ScrapedContent], named_urls: list[str] | None, default_urls: list[str]
+    ) -> list[Citation]:
+        """Cites the scraped sources the writer named; if it named none of them, the default ones, or else all."""
+        used = (self._sources_named(scraped_content, named_urls)
+                or self._sources_named(scraped_content, default_urls) or scraped_content)
         # Sources can return the same URL more than once (e.g. duplicate search
         # results); dedupe so the article doesn't cite the same page twice.
         seen_urls: set[str] = set()
         citations = []
-        for c in scraped_content:
+        for c in used:
             if c.source_url in seen_urls:
                 continue
             seen_urls.add(c.source_url)
@@ -375,3 +393,15 @@ class ArticleGenerator:
                 )
             )
         return citations
+
+    @staticmethod
+    def _sources_named(scraped_content: list[ScrapedContent], urls: list[str] | None) -> list[ScrapedContent]:
+        """
+        The scraped pages at these URLs, plus the Wikipedia page: every topic is chosen as a Wikipedia title, so that
+        page is on topic, and topic_recovery.py reads the topic back from its citation. Empty if no URL matches.
+        """
+        wanted = {unquote(url) for url in urls if isinstance(url, str)} if isinstance(urls, list) else set()
+        if not any(unquote(c.source_url) in wanted for c in scraped_content):
+            return []
+        return [c for c in scraped_content
+                if unquote(c.source_url) in wanted or c.metadata.get("source") == "wikipedia"]

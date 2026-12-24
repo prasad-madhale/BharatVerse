@@ -101,6 +101,25 @@ class TestGenerateArticle:
         assert article.citations[1].source_name == "archive_org"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("named, cited", [
+        (["https://en.wikipedia.org/wiki/X"], ["https://en.wikipedia.org/wiki/X"]),
+        (["https://archive.org/details/Y"], ["https://en.wikipedia.org/wiki/X", "https://archive.org/details/Y"]),
+        ("https://en.wikipedia.org/wiki/X", ["https://en.wikipedia.org/wiki/X", "https://archive.org/details/Y"]),
+        (["https://invented.example"], ["https://en.wikipedia.org/wiki/X", "https://archive.org/details/Y"]),
+    ])
+    async def test_cites_the_scraped_sources_the_writer_names_or_all_if_it_names_none(self, named, cited):
+        response = json.dumps({**json.loads(VALID_LLM_RESPONSE), "sources": named})
+        generator = ArticleGenerator(llm_provider=FakeLLMProvider(response))
+        scraped = [
+            make_scraped_content("https://en.wikipedia.org/wiki/X", "wikipedia"),
+            make_scraped_content("https://archive.org/details/Y", "archive_org"),
+        ]
+
+        article = await generator.generate_article(scraped, topic="X")
+
+        assert [c.source_url for c in article.citations] == cited
+
+    @pytest.mark.asyncio
     async def test_deduplicates_citations_with_same_source_url(self):
         generator = ArticleGenerator(llm_provider=FakeLLMProvider(VALID_LLM_RESPONSE))
         scraped = [
@@ -337,6 +356,32 @@ class TestReviseArticle:
 
         assert len(revised.citations) == 1
         assert revised.citations[0].source_url == "https://en.wikipedia.org/wiki/Revised"
+
+    @pytest.mark.asyncio
+    async def test_a_revision_can_drop_a_source(self):
+        """A live draft was rejected for a source list that no revision was able to change."""
+        scraped = [make_scraped_content(), make_scraped_content("https://archive.org/details/Off", "archive_org")]
+        generator = ArticleGenerator(llm_provider=FakeLLMProvider(VALID_LLM_RESPONSE))
+        draft = await generator.generate_article(scraped, topic="Mauryan Empire")
+        generator.llm_provider.response = json.dumps(
+            {**json.loads(REVISED_LLM_RESPONSE), "sources": [scraped[0].source_url]})
+
+        revised = await generator.revise_article(draft, scraped, topic="Mauryan Empire", feedback=make_feedback())
+
+        assert [c.source_url for c in revised.citations] == [scraped[0].source_url]
+
+    @pytest.mark.asyncio
+    async def test_a_revision_that_names_no_source_keeps_the_drafts(self):
+        """Otherwise a source dropped in one round would come back in the next."""
+        scraped = [make_scraped_content(), make_scraped_content("https://archive.org/details/Off", "archive_org")]
+        only_wikipedia = json.dumps({**json.loads(VALID_LLM_RESPONSE), "sources": [scraped[0].source_url]})
+        generator = ArticleGenerator(llm_provider=FakeLLMProvider(only_wikipedia))
+        draft = await generator.generate_article(scraped, topic="Mauryan Empire")
+        generator.llm_provider.response = REVISED_LLM_RESPONSE
+
+        revised = await generator.revise_article(draft, scraped, topic="Mauryan Empire", feedback=make_feedback())
+
+        assert [c.source_url for c in revised.citations] == [scraped[0].source_url]
 
     @pytest.mark.asyncio
     async def test_prompt_includes_feedback_and_original_draft(self):

@@ -612,3 +612,49 @@ class TestRunCriticLoop:
         third_call = image_sourcer.source_images.await_args_list[2]
         assert third_call.kwargs["exclude"] == {"File:A.jpg", "File:B.jpg"}
         assert result.images == [replacement]
+
+    async def test_drops_an_image_still_rejected_in_the_last_round_and_keeps_the_article(self):
+        """A live run lost an article whose text was fine to one picture."""
+        good, bad = _image(url="https://s/good.jpg"), _image(url="https://s/bad.jpg")
+        critic, generator, validator, image_sourcer = self._collaborators(
+            images=[bad, good], cohesion_issues=[_cohesion_issue("featured image")])
+
+        result, review, rounds = await scheduler.run_critic_loop(
+            _real_article(), ["scraped"], "Topic", generator, validator, critic, image_sourcer,
+        )
+
+        assert review.approved is True
+        assert (result.images, result.image_url) == ([good], good.url)
+
+    async def test_a_rejected_text_stays_rejected_when_its_images_are_too(self):
+        critic, generator, validator, image_sourcer = self._collaborators(
+            review=_rejected(), images=[_image()], cohesion_issues=[_cohesion_issue()])
+
+        result, review, rounds = await scheduler.run_critic_loop(
+            _real_article(), ["scraped"], "Topic", generator, validator, critic, image_sourcer,
+        )
+
+        assert review.approved is False
+
+    async def test_minor_notes_on_an_approved_text_do_not_rewrite_it(self):
+        note = CriticIssue(category="readability", severity="minor", location="overall", detail="d", suggestion="s")
+        critic, generator, validator, image_sourcer = self._collaborators(images=[_image()])
+        critic.review = AsyncMock(side_effect=lambda *a, **k: CriticReview(approved=True, summary="ok", issues=[note]))
+        critic.review_image_cohesion = AsyncMock(side_effect=[[_cohesion_issue()], []])
+
+        await scheduler.run_critic_loop(
+            _real_article(), ["scraped"], "Topic", generator, validator, critic, image_sourcer,
+        )
+
+        generator.revise_article.assert_not_awaited()
+
+    async def test_an_approved_text_is_not_reviewed_again_while_its_images_change(self):
+        critic, generator, validator, image_sourcer = self._collaborators(images=[_image()])
+        critic.review = AsyncMock(side_effect=[_approved(), _rejected()])
+        critic.review_image_cohesion = AsyncMock(side_effect=[[_cohesion_issue()], []])
+
+        result, review, rounds = await scheduler.run_critic_loop(
+            _real_article(), ["scraped"], "Topic", generator, validator, critic, image_sourcer,
+        )
+
+        assert review.approved is True

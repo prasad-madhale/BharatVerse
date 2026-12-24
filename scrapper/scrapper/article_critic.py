@@ -205,7 +205,7 @@ class ArticleCritic:
         """
         issues: list[CriticIssue] = []
         for index, image in enumerate(images):
-            label = "featured image" if index == 0 else f"inline image {index + 1}"
+            label = image_label(index)
             role = "the featured image" if index == 0 else f"an inline image ({label})"
             try:
                 image_bytes = await self._download(image.url)
@@ -262,6 +262,11 @@ class ArticleCritic:
             return CriticReview(**parsed)
         except Exception as e:
             raise CriticReviewError(f"Critic response did not match the expected shape: {e}") from e
+
+
+def image_label(index: int) -> str:
+    """How a cohesion issue's location names the article's image at `index`."""
+    return "featured image" if index == 0 else f"inline image {index + 1}"
 
 
 def _guess_mime(url: str) -> str:

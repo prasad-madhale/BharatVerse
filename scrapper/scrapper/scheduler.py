@@ -18,7 +18,7 @@ from backend.services.article_service import ArticleService
 from common.config import get_llm_settings
 from common.models import Article, ArticleImage
 from common.publishing import PUBLISHED, ist_today
-from scrapper.article_critic import ArticleCritic, CriticIssue, CriticReview, critic_metrics
+from scrapper.article_critic import ArticleCritic, CriticIssue, CriticReview, critic_metrics, image_label
 from scrapper.article_generator import ArticleGenerator
 from scrapper.content_validator import ContentValidator, article_metrics
 from scrapper.image_sourcing import ImageSourcer
@@ -190,8 +190,7 @@ async def _generate_valid_article(
         elif image_sourcer is not None:
             # No critic means no cohesion check to react to -- just source once, same as
             # before this pipeline could re-source on a cohesion failure.
-            article.images = await _source_images(image_sourcer, article, topic)
-            article.image_url = article.images[0].url if article.images else None
+            _set_images(article, await _source_images(image_sourcer, article, topic))
 
         measured = {
             "topic": topic, "attempt": attempt, "valid": approved, **article_metrics(article),
@@ -235,35 +234,38 @@ async def run_critic_loop(
     freshly) before the first round, and every round also runs critic.review_image_cohesion
     over all of them (not just the featured image) -- a cohesion failure is folded into the
     round's issues like any other major issue, and triggers a full re-source (excluding every
-    filename rejected so far), not a partial swap. A text revision that breaks structural
-    validity, or that exhausts CRITIC_MAX_ROUNDS, ends the loop early (rejected).
+    filename rejected so far), not a partial swap. Images still rejected in the last round are
+    dropped rather than losing an approved text over them. A text revision that breaks structural
+    validity ends the loop early (rejected).
     """
     if image_sourcer is not None:
-        article.images = (
+        _set_images(article, (
             initial_images if initial_images is not None
             else await _source_images(image_sourcer, article, topic)
-        )
-        article.image_url = article.images[0].url if article.images else None
+        ))
 
     excluded_filenames: set[str] = set()
+    text_review: CriticReview | None = None  # kept until the text changes, so an approved text is not judged again
     for round_num in range(1, CRITIC_MAX_ROUNDS + 1):
-        review = await critic.review(article, scraped_content=scraped, topic=topic)
+        if text_review is None:
+            text_review = await critic.review(article, scraped_content=scraped, topic=topic)
 
-        # critic.review() only judges grounding/neutrality/etc., never word count or section
-        # count -- the live pipeline's caller already guarantees the article is structurally
-        # valid before the first round, but a caller starting from an existing article (e.g.
-        # reprocess_articles.py, re-running one published before today's word-count bar) makes
-        # no such guarantee, so check it here too rather than silently approving a too-short
-        # or too-long draft the critic itself has no way to catch.
-        struct_valid, struct_issues = validator.validate(article)
-        if not struct_valid:
-            review.approved = False
-            review.issues = review.issues + [CriticIssue(
-                category="structure", severity="major", location="overall",
-                detail=f"Fails structural validation: {'; '.join(struct_issues)}",
-                suggestion="Revise to satisfy the structural requirements (word count, sections, citations).",
-            )]
+            # critic.review() only judges grounding/neutrality/etc., never word count or section
+            # count -- the live pipeline's caller already guarantees the article is structurally
+            # valid before the first round, but a caller starting from an existing article (e.g.
+            # reprocess_articles.py, re-running one published before today's word-count bar) makes
+            # no such guarantee, so check it here too rather than silently approving a too-short
+            # or too-long draft the critic itself has no way to catch.
+            struct_valid, struct_issues = validator.validate(article)
+            if not struct_valid:
+                text_review.approved = False
+                text_review.issues = text_review.issues + [CriticIssue(
+                    category="structure", severity="major", location="overall",
+                    detail=f"Fails structural validation: {'; '.join(struct_issues)}",
+                    suggestion="Revise to satisfy the structural requirements (word count, sections, citations).",
+                )]
 
+        review = text_review.model_copy()
         image_issues: list[CriticIssue] = []
         if article.images:
             image_issues = await critic.review_image_cohesion(article, article.images)
@@ -271,24 +273,29 @@ async def run_critic_loop(
                 review.issues = review.issues + image_issues
                 review.approved = False
 
+        if round_num == CRITIC_MAX_ROUNDS and text_review.approved and image_issues:
+            rejected = _rejected_images(article.images, image_issues)
+            logger.warning(f"Dropping {len(rejected)} image(s) of '{topic}' still rejected in the last round")
+            _set_images(article, [image for image in article.images if image not in rejected])
+            return article, text_review, round_num
+
         if review.approved or round_num == CRITIC_MAX_ROUNDS:
             return article, review, round_num
 
-        if any(issue.category != "image_cohesion" for issue in review.issues):
+        if not text_review.approved:
             current_images = article.images
             article = await generator.revise_article(article, scraped_content=scraped, topic=topic, feedback=review)
             # revise_article rebuilds the Article from scratch and doesn't carry images over.
-            article.images = current_images
-            article.image_url = current_images[0].url if current_images else None
+            _set_images(article, current_images)
+            text_review = None
             valid, issues = validator.validate(article)
             if not valid:
                 logger.warning(f"Revision of '{topic}' broke structural validity (round {round_num}): {issues}")
                 return article, review, round_num
 
         if image_issues and image_sourcer is not None:
-            excluded_filenames.update(_filenames_to_exclude(article.images, image_issues))
-            article.images = await _source_images(image_sourcer, article, topic, exclude=excluded_filenames)
-            article.image_url = article.images[0].url if article.images else None
+            excluded_filenames.update(_commons_filename(i) for i in _rejected_images(article.images, image_issues))
+            _set_images(article, await _source_images(image_sourcer, article, topic, exclude=excluded_filenames))
 
     return article, review, round_num
 
@@ -305,14 +312,18 @@ async def _source_images(
         return []
 
 
-def _filenames_to_exclude(images: list[ArticleImage], image_issues: list[CriticIssue]) -> set[str]:
-    """Maps a review_image_cohesion issue's location ("featured image" / "inline image N")
-    back to the Commons file title (the last path segment of the image's source_url, exactly
-    as image_sourcing.py._host built it) so a re-source can exclude just the rejected image(s)."""
+def _set_images(article: Article, images: list[ArticleImage]) -> None:
+    """Give the article these images, the first of them featured."""
+    article.images = images
+    article.image_url = images[0].url if images else None
+
+
+def _rejected_images(images: list[ArticleImage], image_issues: list[CriticIssue]) -> list[ArticleImage]:
+    """The images that review_image_cohesion's issues are about."""
     failing_locations = {issue.location for issue in image_issues}
-    filenames = set()
-    for index, image in enumerate(images):
-        label = "featured image" if index == 0 else f"inline image {index + 1}"
-        if label in failing_locations:
-            filenames.add(image.source_url.rsplit("/", 1)[-1])
-    return filenames
+    return [image for index, image in enumerate(images) if image_label(index) in failing_locations]
+
+
+def _commons_filename(image: ArticleImage) -> str:
+    """The Commons file title: the last path segment of source_url, as image_sourcing.py's _host built it."""
+    return image.source_url.rsplit("/", 1)[-1]

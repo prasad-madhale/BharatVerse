@@ -99,6 +99,14 @@ class TestReprocess:
 
         assert services.run_critic_loop.await_args.kwargs["initial_images"] is None
 
+    async def test_never_strips_a_published_article_of_all_its_images(self, services):
+        services.article.images = [make_image()]
+        services.run_critic_loop.return_value = _approved(make_article())
+
+        await reprocess_articles.reprocess()
+
+        services.service.save_article.assert_not_awaited()
+
     async def test_no_scraped_content_skips_the_article(self, services):
         services.scraper.search_and_scrape.return_value = []
 
