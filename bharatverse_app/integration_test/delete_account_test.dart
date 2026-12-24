@@ -48,6 +48,8 @@ void main() {
     expect(authState.isAuthenticated, isTrue);
 
     await pumpUntil(tester, find.byType(SaveButton));
+    // The keyboard is still closing on a slow device, which moves the button.
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(SaveButton).first);
     await pumpUntil(tester, find.byIcon(Icons.bookmark));
     expect(
