@@ -142,13 +142,13 @@ async def _generate_valid_article(
     """
     Generate an article, validate it, and (if a critic is configured) have it
     reviewed and revised until the critic approves, trying up to
-    MAX_GENERATION_ATTEMPTS times. A generation failure (unusable LLM output,
-    or the provider itself failing, say a rate limit) waits with exponential
-    backoff before the next attempt; a validation or critic failure retries
-    at once with a fresh generation, since the output was delivered and the
-    next draw may simply be better. The quality metrics of every article
-    generated, accepted or not, are logged. Returns None if every attempt
-    fails.
+    MAX_GENERATION_ATTEMPTS times. An error while generating or reviewing
+    (unusable LLM output, or the provider itself failing, say a rate limit)
+    waits with exponential backoff before the next attempt; a failed validation
+    or a critic's rejection retries at once with a fresh generation, since the
+    output was delivered and the next draw may simply be better. The quality
+    metrics of every article generated, accepted or not, are logged. Returns
+    None if every attempt fails.
     """
     for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):
         started = perf_counter()
@@ -159,8 +159,7 @@ async def _generate_valid_article(
                 f"Generation failed for '{topic}' (attempt {attempt} of {MAX_GENERATION_ATTEMPTS}): {e}",
                 exc_info=True,
             )
-            if attempt < MAX_GENERATION_ATTEMPTS:
-                await sleep(GENERATION_BACKOFF_SECONDS * 2 ** (attempt - 1))
+            await _back_off(attempt)
             continue
 
         valid, issues = validator.validate(article)
@@ -176,9 +175,17 @@ async def _generate_valid_article(
         rounds = 0
         approved = True
         if critic is not None:
-            article, review, rounds = await run_critic_loop(
-                article, scraped, topic, generator, validator, critic, image_sourcer
-            )
+            try:
+                article, review, rounds = await run_critic_loop(
+                    article, scraped, topic, generator, validator, critic, image_sourcer
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Review or revision failed for '{topic}' (attempt {attempt} of {MAX_GENERATION_ATTEMPTS}): {e}",
+                    exc_info=True,
+                )
+                await _back_off(attempt)
+                continue
             approved = review.approved
         elif image_sourcer is not None:
             # No critic means no cohesion check to react to -- just source once, same as
@@ -202,6 +209,12 @@ async def _generate_valid_article(
         )
 
     return None
+
+
+async def _back_off(attempt: int) -> None:
+    """Wait after a failed attempt, twice as long each time; not after the last, which nothing follows."""
+    if attempt < MAX_GENERATION_ATTEMPTS:
+        await sleep(GENERATION_BACKOFF_SECONDS * 2 ** (attempt - 1))
 
 
 async def run_critic_loop(

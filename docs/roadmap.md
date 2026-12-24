@@ -50,13 +50,14 @@ migrations, and the redesigned app has run against it on an Android phone.
   critic or prompt fix landed -- it only overwrites when the critic ends up approving, so a rejected reprocess just
   leaves the article as it was. The service-role client publishes the result: the content to a new file named by its
   hash, then the row, then the old file is deleted, so a save that fails part way leaves the article as it was and no
-  CDN serves a stale copy. A generation failure retries with backoff, and one bad topic never stops the batch. The daily
-  GitHub Actions workflow runs on demand only: its schedule stays commented out until the output is trusted over more
-  unattended runs, so do not enable it without deciding that first. The daily workflow runs on Google AI Studio's free
-  tier with the owner's own key (Gemma 4 writes; Gemini Flash, a different model, reviews the text; Flash-Lite checks
-  every image, since one call per image ran into Flash's free rate limit; OpenRouter's paid models are the fallback),
-  and a failed run opens or comments on a `pipeline-failure` issue; a local run uses the provider `.env` names, Gemini
-  if it names none. `GENERATION_MAX_TOKENS`/`CRITIC_MAX_TOKENS` (16000 each) cap a call's output, since OpenRouter
+  CDN serves a stale copy. An error while writing or reviewing retries with backoff, and one bad topic never stops the
+  batch. The daily GitHub Actions workflow runs on demand only: its schedule stays commented out until the output is
+  trusted over more unattended runs, so do not enable it without deciding that first. The daily workflow runs on Google
+  AI Studio's free tier with the owner's own key (Gemma 4 writes; Gemini 4 Hydrogen, a different model, reviews the
+  text; Flash-Lite checks every image, since one call per image ran into Flash's free rate limit; each has a free
+  fallback model for when its own stays busy; OpenRouter's paid models are the last resort), and a failed run opens or
+  comments on a `pipeline-failure` issue; a local run uses the provider `.env` names, Gemini if it names none.
+  `GENERATION_MAX_TOKENS`/`CRITIC_MAX_TOKENS` (16000 each by default) cap a call's output, since OpenRouter
   reserves credit for the whole ceiling up front. Groq's free tier, and two local Ollama models tried for generation and
   review (`qwen3.5:9b`, `qwen2.5:7b-instruct`), were rejected for weak word-count adherence -- Groq and
   `qwen2.5:7b-instruct` undershot, `qwen3.5:9b` overshot by as much as 65% in a real run; local inference stays scoped

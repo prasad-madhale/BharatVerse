@@ -21,6 +21,7 @@ Put these in the `.env` at the repo root (template: [`.env.example`](../.env.exa
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | the key for the chosen provider |
 | `OLLAMA_BASE_URL` | default `http://localhost:11434`; only used by the `ollama` provider |
 | `LLM_MODEL` | optional; defaults per provider are listed in `.env.example` |
+| `LLM_FALLBACK_MODEL`, `CRITIC_LLM_FALLBACK_MODEL`, `IMAGE_COHESION_LLM_FALLBACK_MODEL` | optional, `gemini` only: the model that answers when that role's own keeps failing |
 | `CRITIC_ENABLED` | default `true`; `false` skips the editorial critic pass, for a cheap local run |
 | `CRITIC_LLM_PROVIDER`, `CRITIC_LLM_MODEL` | unset = the generation provider and model; set both to review with another model |
 | `IMAGE_SOURCING_ENABLED` | default `true`; `false` skips attaching images, for a cheap local run |
@@ -43,10 +44,12 @@ asks for a revision, so on a paid provider it costs money -- set `CRITIC_ENABLED
 JSON lines on stdout.
 
 [`daily-pipeline.yml`](../.github/workflows/daily-pipeline.yml) runs the same command on demand in GitHub Actions
-(`workflow_dispatch`, whose `backlog` and `publish_on` inputs pass those options) with the secrets `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` and
-`SUPABASE_SERVICE_ROLE_KEY`, on Google AI Studio's free tier: Gemma 4 writes, Gemini Flash reviews the text, and
-Flash-Lite checks the images. The `gemini` provider calls Google's REST API directly and drops a thinking model's
-reasoning parts. A failed run opens an issue labelled `pipeline-failure`, or comments on the open one
+(`workflow_dispatch`, whose `backlog` and `publish_on` inputs pass those options) with the secrets `GEMINI_API_KEY`,
+`SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`, on Google AI Studio's free tier: Gemma 4 writes,
+Gemini 4 Hydrogen reviews the text, and Flash-Lite checks the images. Each has a fallback model, and a busy model is
+retried after 10, 20, 40, 80 and 160 s (an image check only the first three) before its fallback answers, which then
+goes first for 30 minutes. The `gemini` provider calls Google's REST API directly and drops a thinking model's reasoning
+parts. A failed run opens an issue labelled `pipeline-failure`, or comments on the open one
 (`scripts/report_pipeline_failure.sh`). Its daily schedule is commented out until the output quality is trusted.
 
 ## How a run works
@@ -92,9 +95,10 @@ scrapper/reprocess_articles.py`, or `--ids ID ...` for only some. It only overwr
 so a rejected reprocess just leaves the article as it was. `--eras-only` instead gives each article without a listed era
 one, picked from its title and summary in one short LLM call, with no re-scrape or review.
 
-Up to 3 attempts per topic: a failed generation waits 5 s, then 10 s; a failed structural check or a critic that never
-approves retries with a fresh generation at once. Every attempt logs its word, section and citation counts, and (once
-past the structural check) the critic's round count and verdict. One topic failing never stops the rest of the batch.
+Up to 3 attempts per topic: an error while writing or reviewing waits 5 s, then 10 s; a failed structural check or a
+critic that never approves retries with a fresh generation at once. Every attempt logs its word, section and citation
+counts, and (once past the structural check) the critic's round count and verdict. One topic failing never stops the
+rest of the batch.
 
 ## Adding a source
 

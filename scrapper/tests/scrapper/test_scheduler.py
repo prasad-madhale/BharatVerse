@@ -279,6 +279,25 @@ class TestGenerationFailures:
         pipeline.service.save_article.assert_awaited_once_with(second)
         assert published == 1
 
+    async def test_a_reviewer_failure_is_retried_after_a_wait(self, pipeline):
+        """A live run lost its whole topic, with two attempts left, when the reviewer answered only 503s."""
+        second = _make_article("art_good")
+        pipeline.generator.generate_article.side_effect = [_make_article("art_unreviewed"), second]
+        pipeline.critic.review.side_effect = [RuntimeError("503 Service Unavailable"), _approved()]
+
+        await scheduler.run_daily_pipeline(count=1)
+
+        pipeline.sleep.assert_awaited_once_with(scheduler.GENERATION_BACKOFF_SECONDS)
+        pipeline.service.save_article.assert_awaited_once_with(second)
+
+    async def test_an_unreviewed_article_is_never_published(self, pipeline):
+        pipeline.critic.review.side_effect = RuntimeError("503 Service Unavailable")
+
+        published = await scheduler.run_daily_pipeline(count=1)
+
+        pipeline.service.save_article.assert_not_awaited()
+        assert published == 0
+
     async def test_logs_each_failure_with_its_traceback(self, pipeline, caplog):
         pipeline.generator.generate_article.side_effect = [RuntimeError("429 rate limited"), _make_article()]
 

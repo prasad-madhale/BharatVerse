@@ -160,14 +160,18 @@ class ArticleCritic:
         # same provider/model generation uses -- set them to review with a different model.
         self.llm_provider = llm_provider or (
             get_llm_provider()
-            if settings.critic_llm_provider is None and settings.critic_llm_model is None
-            else LLMProvider(provider=settings.critic_llm_provider, model=settings.critic_llm_model)
+            if not (settings.critic_llm_provider or settings.critic_llm_model or settings.critic_llm_fallback_model)
+            else LLMProvider(
+                provider=settings.critic_llm_provider, model=settings.critic_llm_model,
+                fallback_model=settings.critic_llm_fallback_model,
+            )
         )
         # Separate provider for review_image_cohesion: defaults to a local, free, already
         # vision-capable model (settings.image_cohesion_llm_provider) rather than whatever paid
         # provider the text review above uses -- cohesion checks run once per image, per round.
         self.image_llm_provider = image_llm_provider or LLMProvider(
-            provider=settings.image_cohesion_llm_provider, model=settings.image_cohesion_llm_model
+            provider=settings.image_cohesion_llm_provider, model=settings.image_cohesion_llm_model,
+            fallback_model=settings.image_cohesion_llm_fallback_model,
         )
         self.max_tokens = settings.critic_max_tokens
 

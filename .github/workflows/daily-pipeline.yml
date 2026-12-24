@@ -45,6 +45,7 @@ jobs:
       run: playwright install --with-deps chromium
 
     - name: Run the daily content pipeline
+      timeout-minutes: 300  # below the job's 6-hour limit, which would cancel the failure report too
       # A scheduled run has no inputs, so it publishes one article for today
       run: |
         if [ "${BACKLOG:-0}" != "0" ]; then
@@ -57,17 +58,23 @@ jobs:
       env:
         BACKLOG: ${{ inputs.backlog }}
         PUBLISH_ON: ${{ inputs.publish_on }}
-        # Google AI Studio's free tier, on the owner's own key: Gemma 4 writes, Gemini Flash (a
-        # different model) reviews the text, and Flash-Lite checks every image -- one call per image
+        # Google AI Studio's free tier, on the owner's own key: Gemma 4 writes, Gemini 4 Hydrogen
+        # (a different model) reviews the text, and Flash-Lite checks every image -- one call per image
         # per round, which on Flash itself ran into its free rate limit and went unchecked. Every
         # model role is named here: unset, the image check would fall back to a local Ollama model,
-        # which CI does not have, and images would go unchecked.
+        # which CI does not have, and images would go unchecked. Each role has a fallback model for when
+        # its own stays busy; the writer's and the reviewer's differ, so a model never reviews its own text.
+        # The reviewer's token ceiling is raised because Hydrogen thinks at length and that counts against it.
         LLM_PROVIDER: gemini
         LLM_MODEL: gemma-4-31b-it
+        LLM_FALLBACK_MODEL: gemini-3.6-flash
         CRITIC_LLM_PROVIDER: gemini
-        CRITIC_LLM_MODEL: gemini-3.8-flash
+        CRITIC_LLM_MODEL: gemini-4-hydrogen
+        CRITIC_LLM_FALLBACK_MODEL: gemini-3.8-flash
+        CRITIC_MAX_TOKENS: 32000
         IMAGE_COHESION_LLM_PROVIDER: gemini
         IMAGE_COHESION_LLM_MODEL: gemini-3.5-flash-lite
+        IMAGE_COHESION_LLM_FALLBACK_MODEL: gemini-3.1-flash-lite
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}

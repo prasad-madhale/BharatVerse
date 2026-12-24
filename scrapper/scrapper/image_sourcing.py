@@ -25,7 +25,7 @@ import requests
 from backend.config import get_settings
 from backend.database import get_supabase
 from common.config import get_llm_settings
-from common.llm_provider import LLMProvider, get_llm_provider
+from common.llm_provider import LLMProvider
 from common.models import Article, ArticleImage
 from scrapper.user_agent import USER_AGENT
 
@@ -68,8 +68,9 @@ class ImageSourcer:
     """Finds, quality-checks, and re-hosts images for an Article."""
 
     def __init__(self, llm_provider: LLMProvider | None = None):
-        self.llm_provider = llm_provider or get_llm_provider()
         self.settings = get_llm_settings()
+        # Not the writer's shared provider: a failed image check would put the writer on its fallback model too
+        self.llm_provider = llm_provider or LLMProvider(fallback_model=self.settings.llm_fallback_model)
 
     async def source_images(
         self, article: Article, topic: str, exclude: set[str] = frozenset()

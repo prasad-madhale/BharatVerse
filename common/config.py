@@ -26,12 +26,15 @@ class LLMSettings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"  # a local, self-hosted model -- no API key
 
     llm_model: Optional[str] = None  # Auto-selected based on provider if not specified
+    # Each role's *_fallback_model answers when its own model keeps failing, on the same provider (gemini only)
+    llm_fallback_model: Optional[str] = None
 
     critic_enabled: bool = True  # off skips the editorial critic pass, for cheap local runs
     # None on either of these means the critic's text review uses the same provider/model as
     # generation (llm_provider/llm_model) -- set both to review with a different model instead.
     critic_llm_provider: Optional[str] = None
     critic_llm_model: Optional[str] = None
+    critic_llm_fallback_model: Optional[str] = None
 
     # Output-token ceilings. OpenRouter reserves credit for the whole ceiling before each call, so a low balance fails
     # at a high one; Claude's adaptive thinking counts against it too, which is why the defaults are generous.
@@ -51,6 +54,7 @@ class LLMSettings(BaseSettings):
     # provider image_cohesion_llm_provider names.
     image_cohesion_llm_provider: str = "ollama"
     image_cohesion_llm_model: Optional[str] = None
+    image_cohesion_llm_fallback_model: Optional[str] = None
 
     model_config = SettingsConfigDict(
         env_file=_REPO_ROOT_ENV_FILE,
