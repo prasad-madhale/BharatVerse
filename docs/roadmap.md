@@ -38,7 +38,9 @@ migrations, and the redesigned app has run against it on an Android phone.
   own vision model (`IMAGE_COHESION_LLM_PROVIDER`) since it runs once per image, per round -- and
   `ArticleGenerator.revise_article` addresses a text issue while a full image re-source (excluding whatever was just
   rejected) addresses a cohesion one, both in the same round if needed, up to `CRITIC_MAX_ROUNDS` (4, i.e. up to 3
-  revisions) review/revise cycles before falling back to a fresh generation. Closes requirements 2.5, 5.5 and 10.3,
+  revisions) review/revise cycles before falling back to a fresh generation. An approved text is kept when its images
+  are still rejected in the last round: those images are dropped. The writer names the sources it used and only those,
+  plus the Wikipedia page, are cited, so a revision can drop an irrelevant one. Closes requirements 2.5, 5.5 and 10.3,
   which `ContentValidator` alone could not (it "cannot verify factual accuracy", by its own docstring). Only Public
   Domain/CC0/CC-BY/CC-BY-SA images at least 500px wide are used, downloaded and re-hosted in Storage, never hotlinked,
   as Wikimedia's own version at most 1600px wide (a tenth or less of an original photo's size) under a file name made
@@ -47,10 +49,11 @@ migrations, and the redesigned app has run against it on an Android phone.
   `IMAGE_SOURCING_ENABLED=false` to skip either for a cheap local run. `backfill_images.py` attaches images to
   already-published articles that predate `image_sourcing.py`; `reprocess_articles.py` re-runs an already-published
   article through the current critic and generator (grounding and image cohesion both), for ones published before a
-  critic or prompt fix landed -- it only overwrites when the critic ends up approving, so a rejected reprocess just
-  leaves the article as it was. The service-role client publishes the result: the content to a new file named by its
-  hash, then the row, then the old file is deleted, so a save that fails part way leaves the article as it was and no
-  CDN serves a stale copy. An error while writing or reviewing retries with backoff, and one bad topic never stops the
+  critic or prompt fix landed -- it only overwrites when the critic ends up approving, so a rejected reprocess,
+  or one that would leave the article without its images, just leaves it as it was. The service-role client publishes
+  the result: the content to a new file named by its hash, then the row, then the old file is deleted, so a save that
+  fails part way leaves the article as it was and no CDN serves a stale copy. An error while writing or reviewing
+  retries with backoff, and one bad topic never stops the
   batch. The daily GitHub Actions workflow runs on demand only: its schedule stays commented out until the output is
   trusted over more unattended runs, so do not enable it without deciding that first. The daily workflow runs on Google
   AI Studio's free tier with the owner's own key (Gemma 4 writes; Gemini 4 Hydrogen, a different model, reviews the

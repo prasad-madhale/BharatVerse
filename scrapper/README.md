@@ -61,7 +61,9 @@ parts. A failed run opens an issue labelled `pipeline-failure`, or comments on t
    session directly -- see `sources/indian_culture.py`) and paced by a rate limiter (0.5 requests a second). A source
    that fails is logged and skipped; a topic with no content at all is skipped.
 3. **Write** (`article_generator.py`): the LLM produces the title, summary, sections, tags and era (one of
-   `common/eras.py`'s) from up to 15,000 characters of source text. Citations and reading time come from the sources, not the LLM.
+   `common/eras.py`'s) from up to 15,000 characters of source text. It also names the sources it used, and the citations
+   are those and the Wikipedia page (if it names none that was scraped: all of them, or in a revision, the draft's); the
+   reading time comes from the word count.
 4. **Check** (`content_validator.py`): a title and summary, 1,300 to 2,200 words, at least 3 sections and 1 citation,
    an era from the list -- cheap and structural; it cannot check facts.
 5. **Images** (`image_sourcing.py`, skipped if `IMAGE_SOURCING_ENABLED=false`): sources up to 3 images (1 featured,
@@ -80,7 +82,8 @@ parts. A failed run opens an issue labelled `pipeline-failure`, or comments on t
    once per image, per round. `article_generator.py`'s `revise_article` addresses a text issue and a full image
    re-source (excluding whatever was just rejected) addresses a cohesion one, both in the same round if needed, up
    to `CRITIC_MAX_ROUNDS` (4, i.e. up to 3 revisions) times in `scheduler.py`; a revision that fails the structural
-   check ends the round early. There is still no human review.
+   check ends the round early. Images still rejected in the last round are dropped, so an approved text is published
+   with fewer images or none. There is still no human review.
 7. **Publish** (`backend/services/article_service.py`): the content JSON (and `images`) goes to the `articles`
    Storage bucket and the metadata to the `articles` table, keyed by id, so publishing again replaces both. Each
    version of the content is a new file named by its hash; the row moves to it, then the old file is deleted, so a
@@ -92,8 +95,9 @@ re-hosts each article's own images at Wikimedia's 1600px version (`HOSTED_IMAGE_
 of the size, no LLM call. `reprocess_articles.py` re-runs every already-published article through the current critic and
 generator (grounding and image cohesion both), for ones published before a critic or prompt fix landed: `python
 scrapper/reprocess_articles.py`, or `--ids ID ...` for only some. It only overwrites when the critic ends up approving,
-so a rejected reprocess just leaves the article as it was. `--eras-only` instead gives each article without a listed era
-one, picked from its title and summary in one short LLM call, with no re-scrape or review.
+so a rejected reprocess, or one that would leave the article without its images, just leaves it as it was. `--eras-only`
+instead gives each article without a listed era one, picked from its title and summary in one short LLM call, with no
+re-scrape or review.
 
 Up to 3 attempts per topic: an error while writing or reviewing waits 5 s, then 10 s; a failed structural check or a
 critic that never approves retries with a fresh generation at once. Every attempt logs its word, section and citation

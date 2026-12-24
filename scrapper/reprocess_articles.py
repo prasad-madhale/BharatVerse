@@ -152,6 +152,10 @@ async def reprocess(ids: list[str] | None = None) -> int:
             )
             continue
 
+        if original_image_urls and not reprocessed.images:
+            logger.warning(f"{article.id} would lose all its images -- leaving the published article unchanged")
+            continue
+
         try:
             await article_service.save_article(reprocessed)
         except Exception:
