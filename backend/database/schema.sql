@@ -349,3 +349,18 @@ BEGIN
     END IF;
 END
 $$;
+
+-- The article files: the `articles` bucket is public, so a file opens by its exact path, which the app reads from a live
+-- article's row and nobody can guess, as it holds a hash. Nobody but the pipeline (the service role) may list, add,
+-- change or delete them, whatever other Storage policies allow, or the text of a scheduled or withdrawn story could be
+-- found.
+DO $$
+BEGIN
+    IF to_regclass('storage.objects') IS NOT NULL THEN  -- absent on a plain Postgres, as in tools/local-stack
+        DROP POLICY IF EXISTS "Only the pipeline manages article files" ON storage.objects;
+        CREATE POLICY "Only the pipeline manages article files"
+            ON storage.objects AS RESTRICTIVE FOR ALL TO anon, authenticated
+            USING (bucket_id NOT IN ('articles', 'article-drafts'))
+            WITH CHECK (bucket_id NOT IN ('articles', 'article-drafts'));
+    END IF;
+END $$;
