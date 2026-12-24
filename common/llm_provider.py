@@ -15,6 +15,7 @@ settings come from.
 import asyncio
 import base64
 import logging
+from time import monotonic
 
 import requests
 
@@ -23,10 +24,15 @@ from common.config import get_llm_settings
 logger = logging.getLogger(__name__)
 
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta"
-# Google's free tier answers a busy model with a 429, 500 or 503 now and then (a live run's first call got a 500): wait
-# and retry those, and a dropped connection, rather than lose the day's article to one hiccup.
-GEMINI_RETRY_DELAYS = (5, 15, 45)  # seconds before each retry
+# Google's free tier answers a busy model with a 429, 500 or 503, sometimes for several minutes (a live run lost its
+# article to three minutes of 503s): wait and retry those, and a dropped connection. A read timeout is not
+# retried, since the same request would most likely stall again.
+GEMINI_RETRY_DELAYS = (10, 20, 40, 80, 160)  # seconds before each retry
+GEMINI_IMAGE_RETRY_DELAYS = (10, 20, 40)  # shorter: there is a call per image, and an article can do without one
+GEMINI_TIMEOUT_SECONDS = 600  # the answer arrives in one piece, so this covers all of a slow model's thinking
 GEMINI_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+GEMINI_DROPPED_CONNECTION = (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+FALLBACK_FIRST_SECONDS = 30 * 60  # how long a fallback that took over goes first
 
 
 class LLMProvider:
@@ -34,17 +40,20 @@ class LLMProvider:
     Unified interface for different LLM providers.
     """
 
-    def __init__(self, provider: str | None = None, model: str | None = None):
+    def __init__(self, provider: str | None = None, model: str | None = None, fallback_model: str | None = None):
         """provider overrides settings.llm_provider -- used to run a specific step (e.g. the
         image-cohesion check) against a different provider than the rest of the pipeline.
         model overrides the resolved model name -- used to run a step against a different
         model on the *same* provider (e.g. the critic reviewing with a different OpenRouter
-        model than generation used); settings.llm_model still wins when this is left unset."""
+        model than generation used); settings.llm_model still wins when this is left unset.
+        fallback_model answers when model keeps failing (gemini only)."""
         settings = get_llm_settings()
         self.provider = (provider or settings.llm_provider).lower()
         self.ollama_base_url = settings.ollama_base_url
         self.client = self._initialize_client()
         self.model = model or self._get_model()
+        self.fallback_model = fallback_model or None  # a blank setting means none
+        self._fallback_first_until = 0.0  # on the monotonic clock
 
     def _initialize_client(self):
         """Initialize the appropriate LLM client based on provider."""
@@ -257,42 +266,62 @@ class LLMProvider:
         """Shared by generate_text and generate_text_with_image for the gemini provider (Gemini and Gemma models on
         Google AI Studio), over Google's REST API rather than its deprecated SDK: a thinking model such as Gemma 4
         returns its reasoning as parts marked `thought`, which that SDK cannot tell apart and glued onto the answer.
-        Those parts are dropped here."""
+        Those parts are dropped here. If one model fails, the other answers."""
         parts: list[dict] = [{"text": prompt}]
         if image is not None:
             image_bytes, media_type = image
             parts.append({"inline_data": {"mime_type": media_type, "data": base64.b64encode(image_bytes).decode("ascii")}})
 
-        def _fetch():
-            return requests.post(
-                f"{GEMINI_API_URL}/models/{self.model}:generateContent",
-                headers={"x-goog-api-key": self.client or ""},
-                json={"contents": [{"parts": parts}], "generationConfig": {"maxOutputTokens": max_tokens}},
-                timeout=300,
-            )
+        body = {"contents": [{"parts": parts}], "generationConfig": {"maxOutputTokens": max_tokens}}
+        retry_delays = GEMINI_RETRY_DELAYS if image is None else GEMINI_IMAGE_RETRY_DELAYS
 
-        for retry_delay in (*GEMINI_RETRY_DELAYS, None):
-            try:
-                response = await asyncio.to_thread(_fetch)
-            except requests.ConnectionError:
-                if retry_delay is None:
-                    raise
-                problem = "a dropped connection"
-            else:
-                if response.status_code not in GEMINI_TRANSIENT_STATUSES or retry_delay is None:
-                    response.raise_for_status()
-                    break
-                problem = f"HTTP {response.status_code}"
-            logger.warning(f"{self.model}: {problem}; retrying in {retry_delay}s")
-            await asyncio.sleep(retry_delay)
+        if self.fallback_model is None:
+            return await self._gemini_answer(self.model, body, retry_delays)
+        fallback_first = monotonic() < self._fallback_first_until
+        models = (self.fallback_model, self.model) if fallback_first else (self.model, self.fallback_model)
+        try:
+            return await self._gemini_answer(models[0], body, retry_delays)
+        except (requests.RequestException, ValueError) as error:
+            logger.warning(f"{models[0]} failed ({error}); using {models[1]}")
+            answer = await self._gemini_answer(models[1], body, retry_delays)
+            # The model that answered goes first from now on
+            self._fallback_first_until = 0.0 if fallback_first else monotonic() + FALLBACK_FIRST_SECONDS
+            return answer
 
-        result = response.json()
+    async def _gemini_answer(self, model: str, body: dict, retry_delays: tuple[int, ...]) -> str:
+        """`model`'s answer to one request, without its reasoning."""
+        result = (await self._gemini_post(model, body, retry_delays)).json()
         candidate = (result.get("candidates") or [{}])[0]
         answer = [part["text"] for part in candidate.get("content", {}).get("parts", [])
                   if "text" in part and not part.get("thought")]
         if not answer:
-            raise ValueError(f"{self.model} returned no answer (finishReason: {candidate.get('finishReason')})")
+            raise ValueError(f"{model} returned no answer (finishReason: {candidate.get('finishReason')})")
         return "".join(answer)
+
+    async def _gemini_post(self, model: str, body: dict, retry_delays: tuple[int, ...]) -> requests.Response:
+        """One successful generateContent response from `model`, retrying transient failures with growing waits."""
+        def _fetch():
+            return requests.post(
+                f"{GEMINI_API_URL}/models/{model}:generateContent",
+                headers={"x-goog-api-key": self.client or ""},
+                json=body,
+                timeout=GEMINI_TIMEOUT_SECONDS,
+            )
+
+        for retry_delay in (*retry_delays, None):
+            try:
+                response = await asyncio.to_thread(_fetch)
+            except GEMINI_DROPPED_CONNECTION as error:
+                if retry_delay is None:
+                    raise
+                problem = type(error).__name__
+            else:
+                if response.status_code not in GEMINI_TRANSIENT_STATUSES or retry_delay is None:
+                    response.raise_for_status()
+                    return response
+                problem = f"HTTP {response.status_code}"
+            logger.warning(f"{model}: {problem}; retrying in {retry_delay}s")
+            await asyncio.sleep(retry_delay)
 
     async def _ollama_chat(self, prompt: str, max_tokens: int, image_bytes: bytes | None = None) -> str:
         """Shared by generate_text and generate_text_with_image for the ollama provider -- a
@@ -337,5 +366,5 @@ def get_llm_provider() -> LLMProvider:
     """Get the global LLM provider instance (lazy-loaded)."""
     global _llm_provider
     if _llm_provider is None:
-        _llm_provider = LLMProvider()
+        _llm_provider = LLMProvider(fallback_model=get_llm_settings().llm_fallback_model)
     return _llm_provider

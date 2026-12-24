@@ -13,6 +13,7 @@ import pytest
 
 from scrapper.article_critic import ArticleCritic, CriticReviewError
 from scrapper.models.article import ScrapedContent
+from common.config import LLMSettings
 from common.models import Article, ArticleImage, Citation, Section
 
 APPROVED_RESPONSE = json.dumps({
@@ -206,7 +207,7 @@ class TestReview:
         fake = FakeLLMProvider(APPROVED_RESPONSE)
         monkeypatch.setattr("scrapper.article_critic.get_llm_provider", lambda: fake)
         settings = MagicMock(
-            critic_llm_provider=None, critic_llm_model=None,
+            critic_llm_provider=None, critic_llm_model=None, critic_llm_fallback_model=None,
             image_cohesion_llm_provider="ollama", image_cohesion_llm_model=None,
         )
         monkeypatch.setattr("scrapper.article_critic.get_llm_settings", lambda: settings)
@@ -214,6 +215,12 @@ class TestReview:
         critic = ArticleCritic()
 
         assert critic.llm_provider is fake
+
+    def test_a_fallback_model_alone_is_used(self, monkeypatch):
+        settings = LLMSettings(_env_file=None, gemini_api_key="k", critic_llm_fallback_model="backup")
+        monkeypatch.setattr("common.config._llm_settings", settings)
+
+        assert ArticleCritic().llm_provider.fallback_model == "backup"
 
 
 COHESIVE = json.dumps({"cohesive": True, "reason": "Depicts the actual subject."})

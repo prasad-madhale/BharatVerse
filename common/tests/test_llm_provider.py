@@ -5,6 +5,7 @@ Tests provider selection, model defaults, and initialization logic with mocked c
 """
 
 import pytest
+import requests
 from unittest.mock import AsyncMock, patch, MagicMock
 from common.llm_provider import LLMProvider, get_llm_provider
 
@@ -208,13 +209,13 @@ class TestGenerateText:
         response.json.return_value = {"candidates": [{"content": {"parts": list(parts)}, "finishReason": finish}]}
         return response
 
-    def _gemini_provider(self, mock_get_settings, model=None):
+    def _gemini_provider(self, mock_get_settings, model=None, fallback_model=None):
         mock_settings = MagicMock()
         mock_settings.llm_provider = "gemini"
         mock_settings.gemini_api_key = "test-key"
         mock_settings.llm_model = model
         mock_get_settings.return_value = mock_settings
-        return LLMProvider()
+        return LLMProvider(fallback_model=fallback_model)
 
     @patch('common.llm_provider.get_llm_settings')
     @patch('common.llm_provider.requests.post')
@@ -260,10 +261,15 @@ class TestGenerateText:
         with pytest.raises(Exception, match="429"):
             await provider.generate_text("prompt")
 
+    def _ok(self, text):
+        response = self._gemini_reply({"text": text})
+        response.status_code = 200
+        return response
+
     @staticmethod
     def _status(code):
         response = MagicMock(status_code=code)
-        response.raise_for_status.side_effect = Exception(f"{code} error")
+        response.raise_for_status.side_effect = requests.HTTPError(f"{code} error")
         return response
 
     @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
@@ -276,19 +282,19 @@ class TestGenerateText:
         provider = self._gemini_provider(mock_get_settings)
 
         assert await provider.generate_text("prompt") == "answer"
-        assert [c.args[0] for c in mock_sleep.await_args_list] == [5, 15]
+        assert [c.args[0] for c in mock_sleep.await_args_list] == [10, 20]
 
     @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
     @patch('common.llm_provider.get_llm_settings')
     @patch('common.llm_provider.requests.post')
     async def test_gemini_gives_up_after_the_last_retry(self, mock_post, mock_get_settings, mock_sleep):
-        mock_post.side_effect = [self._status(429)] * 4
+        mock_post.side_effect = [self._status(429)] * 6
         provider = self._gemini_provider(mock_get_settings)
 
         with pytest.raises(Exception, match="429"):
             await provider.generate_text("prompt")
-        assert mock_post.call_count == 4
-        assert [c.args[0] for c in mock_sleep.await_args_list] == [5, 15, 45]
+        assert mock_post.call_count == 6
+        assert [c.args[0] for c in mock_sleep.await_args_list] == [10, 20, 40, 80, 160]
 
     @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
     @patch('common.llm_provider.get_llm_settings')
@@ -305,15 +311,112 @@ class TestGenerateText:
     @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
     @patch('common.llm_provider.get_llm_settings')
     @patch('common.llm_provider.requests.post')
-    async def test_gemini_retries_a_dropped_connection(self, mock_post, mock_get_settings, mock_sleep):
-        import requests
-        ok = self._gemini_reply({"text": "answer"})
-        ok.status_code = 200
-        mock_post.side_effect = [requests.ConnectionError("reset"), ok]
+    @pytest.mark.parametrize("error", [requests.ConnectionError("reset"), requests.exceptions.ChunkedEncodingError("cut off")])
+    async def test_gemini_retries_a_lost_connection(self, mock_post, mock_get_settings, mock_sleep, error):
+        mock_post.side_effect = [error, self._ok("answer")]
         provider = self._gemini_provider(mock_get_settings)
 
         assert await provider.generate_text("prompt") == "answer"
-        mock_sleep.assert_awaited_once_with(5)
+        mock_sleep.assert_awaited_once_with(10)
+
+    @staticmethod
+    def _models_called(mock_post):
+        return [call.args[0].split("/models/")[1].split(":")[0] for call in mock_post.call_args_list]
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_uses_the_fallback_once_the_model_stays_busy(self, mock_post, mock_get_settings, mock_sleep):
+        mock_post.side_effect = [self._status(503)] * 6 + [self._ok("from the fallback")]
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        assert await provider.generate_text("prompt") == "from the fallback"
+        assert self._models_called(mock_post) == ["main"] * 6 + ["backup"]
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    @pytest.mark.parametrize("minutes_later, next_model", [(29, "backup"), (31, "main")])
+    async def test_gemini_returns_to_the_main_model_after_half_an_hour(
+            self, mock_post, mock_get_settings, mock_sleep, minutes_later, next_model):
+        mock_post.side_effect = [self._status(400), self._ok("first"), self._ok("second")]
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        with patch('common.llm_provider.monotonic', return_value=1000.0) as clock:
+            await provider.generate_text("prompt")
+            clock.return_value += minutes_later * 60
+            await provider.generate_text("prompt")
+
+        assert self._models_called(mock_post) == ["main", "backup", next_model]
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_returns_to_the_main_model_when_the_fallback_fails(
+            self, mock_post, mock_get_settings, mock_sleep):
+        mock_post.side_effect = [self._status(400), self._ok("1"), self._status(400), self._ok("2"), self._ok("3")]
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        for _ in range(3):
+            await provider.generate_text("prompt")
+
+        assert self._models_called(mock_post) == ["main", "backup", "backup", "main", "main"]
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_does_not_put_a_failing_fallback_first(self, mock_post, mock_get_settings, mock_sleep):
+        mock_post.side_effect = [self._status(400), self._status(400), self._ok("answer")]
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        with pytest.raises(requests.HTTPError):
+            await provider.generate_text("prompt")
+        await provider.generate_text("prompt")
+
+        assert self._models_called(mock_post) == ["main", "backup", "main"]
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_uses_the_fallback_at_once_after_a_timeout(self, mock_post, mock_get_settings, mock_sleep):
+        mock_post.side_effect = [requests.ReadTimeout("stalled"), self._ok("from the fallback")]
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        assert await provider.generate_text("prompt") == "from the fallback"
+        mock_sleep.assert_not_awaited()
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_uses_the_fallback_after_an_empty_answer(self, mock_post, mock_get_settings, mock_sleep):
+        only_thoughts = self._gemini_reply({"text": "thinking", "thought": True}, finish="MAX_TOKENS")
+        only_thoughts.status_code = 200
+        mock_post.side_effect = [only_thoughts, self._ok("from the fallback")]
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        assert await provider.generate_text("prompt") == "from the fallback"
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_retries_an_image_call_fewer_times(self, mock_post, mock_get_settings, mock_sleep):
+        mock_post.side_effect = [self._status(429)] * 4
+        provider = self._gemini_provider(mock_get_settings)
+
+        with pytest.raises(requests.HTTPError, match="429"):
+            await provider.generate_text_with_image("prompt", b"image", "image/png")
+        assert [c.args[0] for c in mock_sleep.await_args_list] == [10, 20, 40]
+
+    @patch('common.llm_provider.asyncio.sleep', new_callable=AsyncMock)
+    @patch('common.llm_provider.get_llm_settings')
+    @patch('common.llm_provider.requests.post')
+    async def test_gemini_raises_when_the_fallback_is_busy_too(self, mock_post, mock_get_settings, mock_sleep):
+        mock_post.side_effect = [self._status(503)] * 12
+        provider = self._gemini_provider(mock_get_settings, model="main", fallback_model="backup")
+
+        with pytest.raises(requests.HTTPError, match="503"):
+            await provider.generate_text("prompt")
+        assert self._models_called(mock_post) == ["main"] * 6 + ["backup"] * 6
 
     @patch('common.llm_provider.get_llm_settings')
     @patch('anthropic.Anthropic')
