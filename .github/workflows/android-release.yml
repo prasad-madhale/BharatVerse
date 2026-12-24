@@ -1,9 +1,13 @@
 name: Android APK Release
 
-# Builds a release APK and publishes it as a GitHub Release whenever bharatverse_app changes on
-# main (i.e. after a PR merges) -- not on every push to a feature branch, and not for
-# backend/scrapper/common-only commits, which have nothing to release.
+# Builds the release APK whenever bharatverse_app changes: on a pull request, so a build that would
+# fail after the merge fails before it, and on main, where it is also published as a GitHub Release.
 on:
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - "bharatverse_app/**"
+      - ".github/workflows/android-release.yml"
   push:
     branches: [ "main" ]
     paths:
@@ -11,13 +15,19 @@ on:
       - ".github/workflows/android-release.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
+  build-apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # Pinned: the runner's default Java moved to 25, which this project's Gradle 8.14 cannot run on
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -31,14 +41,33 @@ jobs:
       - name: Build release APK
         working-directory: bharatverse_app
         env:
-          # Crash reports go to Sentry only when this secret is set (launch plan L17).
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          # Crash reports go to Sentry only when this secret is set (launch plan L17), and only from
+          # a published build.
+          SENTRY_DSN: ${{ github.event_name == 'push' && secrets.SENTRY_DSN || '' }}
         run: flutter build apk --release --dart-define=SENTRY_DSN="$SENTRY_DSN"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: bharatverse_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7  # long enough to try a pull request's build
+
+  release:
+    if: github.event_name == 'push'
+    needs: build-apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-apk
 
       - name: Set release metadata
         id: meta
         run: |
-          echo "sha_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha_short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "tag=apk-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub release
@@ -56,4 +85,5 @@ jobs:
             unknown sources", but replacing a build made on a different machine (e.g. a local
             `flutter run --release`) may need an uninstall first, since the signatures won't
             match and Android refuses to update in place across different signing keys.
-          files: bharatverse_app/build/app/outputs/flutter-apk/app-release.apk
+          files: app-release.apk
+          fail_on_unmatched_files: true

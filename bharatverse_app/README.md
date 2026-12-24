@@ -29,7 +29,7 @@ per-install id; no email, IP address, screenshot or session count. Its release i
 
 ## Run
 
-Flutter 3.47.9 (the version CI pins; 3.50 fails the checks) with Android and/or iOS tooling for the platforms
+Flutter 3.47.9 (the version CI pins; 3.50 fails the checks) and, for Android, Java 17 (Gradle 8.14 cannot run on 25), with Android and/or iOS tooling for the platforms
 you target (`./scripts/doctor.sh` or `flutter doctor` shows what is missing).
 
 ```bash
