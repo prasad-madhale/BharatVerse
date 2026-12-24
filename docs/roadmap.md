@@ -93,7 +93,8 @@ migrations, and the redesigned app has run against it on an Android phone.
   "Vintage Broadsheet" styling. The Android, iOS and web launcher icons are the same saffron "B" mark
   (`bharatverse_app/assets/icon/`, `flutter_launcher_icons`; see its README). Every app change merged to `main` builds a
   release APK and publishes it as a GitHub Release (`.github/workflows/android-release.yml`). It is still debug-signed,
-  so a CI build and a locally built one cannot update each other: uninstall to switch.
+  so a CI build and a locally built one cannot update each other: uninstall to switch. A pull request that changes the
+  app runs the same build without publishing it, so a broken build shows before the merge.
 - **App redesign, done** ("Milestone 1", an Apple Podcasts-inspired reimagine from a Claude Design handoff): all
   four phases (theme + navigation, onboarding + auth, Home/Article/Library/Search, Settings sheet) are done.
   `lib/theme/app_colors.dart`/
