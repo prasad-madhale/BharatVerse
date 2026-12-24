@@ -9,7 +9,6 @@ checks and ArticleCritic's editorial review stand in for it for now.
 """
 
 import logging
-import re
 from asyncio import sleep
 from datetime import date, timedelta
 from time import perf_counter
@@ -17,10 +16,11 @@ from time import perf_counter
 from backend.services.article_service import ArticleService
 from common.config import get_llm_settings
 from common.models import Article, ArticleImage
-from common.publishing import PUBLISHED, ist_today
+from common.publishing import PUBLISHED, ist_today, next_sequence
 from scrapper.article_critic import ArticleCritic, CriticIssue, CriticReview, critic_metrics, image_label
 from scrapper.article_generator import ArticleGenerator
 from scrapper.content_validator import ContentValidator, article_metrics
+from scrapper.drafts import DRAFTS_BUCKET, Draft, DraftStore
 from scrapper.image_sourcing import ImageSourcer
 from scrapper.models.article import ScrapedContent
 from scrapper.topic_generator import TopicGenerator
@@ -74,7 +74,7 @@ async def run_daily_pipeline(count: int = 1, publish_on: date | None = None, bac
 
 def _day_slots(schedule: list[dict], day: date, count: int) -> list[tuple[date, int]]:
     """`count` articles on `day`, numbered after any it already has, so none is overwritten."""
-    first = _next_sequence(schedule, day)
+    first = next_sequence(schedule, day)
     return [(day, sequence) for sequence in range(first, first + count)]
 
 
@@ -86,15 +86,8 @@ def _backlog_slots(schedule: list[dict], today: date, count: int) -> list[tuple[
     while len(slots) < count:
         day += timedelta(days=1)
         if day not in taken:
-            slots.append((day, _next_sequence(schedule, day)))
+            slots.append((day, next_sequence(schedule, day)))
     return slots
-
-
-def _next_sequence(schedule: list[dict], day: date) -> int:
-    """One past the highest NNN among `day`'s ids (art_YYYYMMDD_NNN), whatever their status."""
-    pattern = re.compile(rf"art_{day:%Y%m%d}_(\d+)")
-    used = [int(match.group(1)) for row in schedule if (match := pattern.fullmatch(row["id"]))]
-    return max(used, default=0) + 1
 
 
 async def _generate_and_publish_one(
@@ -116,17 +109,31 @@ async def _generate_and_publish_one(
         return False
     logger.info(f"Scraped {len(scraped)} page(s) for '{topic}'")
 
+    drafts: list[Draft] = []
     article = await _generate_valid_article(
-        scraped, topic, day, sequence, generator, validator, critic, image_sourcer
+        scraped, topic, day, sequence, generator, validator, critic, image_sourcer, drafts
     )
     if article is None:
         logger.error(f"Giving up on '{topic}' after {MAX_GENERATION_ATTEMPTS} attempt(s)")
+        _keep_best_draft(drafts, topic)
         return False
 
     await article_service.save_article(article)
     when = "" if day <= ist_today() else f", scheduled for {day.isoformat()}"
     logger.info(f"Published {article.id}: {article.title} ({len(article.images)} image(s){when})")
     return True
+
+
+def _keep_best_draft(drafts: list[Draft], topic: str) -> None:
+    """Keep the most publishable of a failed topic's drafts for the owner; readers never see it."""
+    if not drafts:
+        return
+    try:
+        name = DraftStore().save(min(drafts, key=lambda draft: draft.badness), topic)
+    except Exception:
+        logger.exception(f"Could not keep a draft of '{topic}'")
+        return
+    logger.warning(f"Kept the best draft of '{topic}', unpublished, as {name}.md in the {DRAFTS_BUCKET} bucket")
 
 
 async def _generate_valid_article(
@@ -138,22 +145,32 @@ async def _generate_valid_article(
     validator: ContentValidator,
     critic: ArticleCritic | None,
     image_sourcer: ImageSourcer | None,
+    drafts: list[Draft],
 ) -> Article | None:
     """
     Generate an article, validate it, and (if a critic is configured) have it
     reviewed and revised until the critic approves, trying up to
     MAX_GENERATION_ATTEMPTS times. An error while generating or reviewing
     (unusable LLM output, or the provider itself failing, say a rate limit)
-    waits with exponential backoff before the next attempt; a failed validation
-    or a critic's rejection retries at once with a fresh generation, since the
-    output was delivered and the next draw may simply be better. The quality
-    metrics of every article generated, accepted or not, are logged. Returns
-    None if every attempt fails.
+    waits with exponential backoff before the next attempt. An article that fails
+    validation (too short, say) goes back to the writer once; if it still fails, or
+    the critic rejects it, a fresh generation follows at once, since the output was
+    delivered and the next draw may simply be better. The quality
+    metrics of every attempt's article, accepted or not, are logged. Returns
+    None if every attempt fails. Each structurally valid article that is not
+    approved is added to `drafts`.
     """
     for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):
         started = perf_counter()
         try:
             article = await generator.generate_article(scraped, topic=topic, sequence=sequence, publication_date=day)
+            valid, issues = validator.validate(article)
+            if not valid:
+                logger.warning(f"Draft of '{topic}' sent back to the writer (attempt {attempt}): {issues}")
+                article = await generator.revise_article(
+                    article, scraped_content=scraped, topic=topic, feedback=CriticReview(
+                        approved=False, summary="Fails structural validation", issues=[_structural_issue(issues)]))
+                valid, issues = validator.validate(article)
         except Exception as e:
             logger.warning(
                 f"Generation failed for '{topic}' (attempt {attempt} of {MAX_GENERATION_ATTEMPTS}): {e}",
@@ -162,7 +179,6 @@ async def _generate_valid_article(
             await _back_off(attempt)
             continue
 
-        valid, issues = validator.validate(article)
         if not valid:
             measured = {
                 "topic": topic, "attempt": attempt, "valid": False, **article_metrics(article),
@@ -174,16 +190,19 @@ async def _generate_valid_article(
         review: CriticReview | None = None
         rounds = 0
         approved = True
+        draft = Draft(article)
         if critic is not None:
             try:
                 article, review, rounds = await run_critic_loop(
-                    article, scraped, topic, generator, validator, critic, image_sourcer
+                    article, scraped, topic, generator, validator, critic, image_sourcer, draft=draft
                 )
             except Exception as e:
                 logger.warning(
                     f"Review or revision failed for '{topic}' (attempt {attempt} of {MAX_GENERATION_ATTEMPTS}): {e}",
                     exc_info=True,
                 )
+                draft.problem = f"The review or a revision failed: {e}"
+                drafts.append(draft)
                 await _back_off(attempt)
                 continue
             approved = review.approved
@@ -206,8 +225,19 @@ async def _generate_valid_article(
             f"Critic did not approve '{topic}' after {rounds} round(s) (attempt {attempt}): {review.summary}",
             extra=measured,
         )
+        drafts.append(draft)
 
     return None
+
+
+def _structural_issue(problems: list[str]) -> CriticIssue:
+    """ContentValidator's findings as an issue the writer can act on."""
+    return CriticIssue(
+        category="structure", severity="major", location="overall",
+        detail=f"Fails structural validation: {'; '.join(problems)}",
+        suggestion="Fix each of these. If it is too short, develop the sections with more facts from the source material, "
+                   "never with filler; if too long, trim. Take the era from the list.",
+    )
 
 
 async def _back_off(attempt: int) -> None:
@@ -225,6 +255,7 @@ async def run_critic_loop(
     critic: ArticleCritic,
     image_sourcer: ImageSourcer | None = None,
     initial_images: list[ArticleImage] | None = None,
+    draft: Draft | None = None,
 ) -> tuple[Article, CriticReview, int]:
     """
     Up to CRITIC_MAX_ROUNDS review/revise cycles. Public (not scheduler-internal) so
@@ -237,7 +268,11 @@ async def run_critic_loop(
     filename rejected so far), not a partial swap. Images still rejected in the last round are
     dropped rather than losing an approved text over them. A text revision that breaks structural
     validity ends the loop early (rejected).
+
+    `draft`, if given, follows the latest valid text and the last review, so neither is lost if this raises or a revision
+    breaks the text.
     """
+    draft = draft or Draft(article)
     if image_sourcer is not None:
         _set_images(article, (
             initial_images if initial_images is not None
@@ -259,11 +294,9 @@ async def run_critic_loop(
             struct_valid, struct_issues = validator.validate(article)
             if not struct_valid:
                 text_review.approved = False
-                text_review.issues = text_review.issues + [CriticIssue(
-                    category="structure", severity="major", location="overall",
-                    detail=f"Fails structural validation: {'; '.join(struct_issues)}",
-                    suggestion="Revise to satisfy the structural requirements (word count, sections, citations).",
-                )]
+                text_review.issues = text_review.issues + [_structural_issue(struct_issues)]
+
+            draft.review, draft.changed_since_review = text_review, False
 
         review = text_review.model_copy()
         image_issues: list[CriticIssue] = []
@@ -272,6 +305,7 @@ async def run_critic_loop(
             if image_issues:
                 review.issues = review.issues + image_issues
                 review.approved = False
+        draft.review, draft.changed_since_review = review, False
 
         if round_num == CRITIC_MAX_ROUNDS and text_review.approved and image_issues:
             rejected = _rejected_images(article.images, image_issues)
@@ -292,10 +326,12 @@ async def run_critic_loop(
             if not valid:
                 logger.warning(f"Revision of '{topic}' broke structural validity (round {round_num}): {issues}")
                 return article, review, round_num
+            draft.article, draft.changed_since_review = article, True
 
         if image_issues and image_sourcer is not None:
             excluded_filenames.update(_commons_filename(i) for i in _rejected_images(article.images, image_issues))
             _set_images(article, await _source_images(image_sourcer, article, topic, exclude=excluded_filenames))
+            draft.changed_since_review = True
 
     return article, review, round_num
 

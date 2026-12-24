@@ -19,7 +19,7 @@ from common.config import get_llm_settings
 from common.eras import ERAS, canonical_era
 from common.llm_provider import LLMProvider, get_llm_provider
 from common.models import Article, Citation, Section
-from common.publishing import ist_today
+from common.publishing import article_id, ist_today
 from scrapper.article_critic import CriticReview
 from scrapper.models.article import ScrapedContent
 from scrapper.source_text import build_source_text
@@ -176,6 +176,13 @@ class ArticleGenerationError(Exception):
     """Raised when the LLM response can't be parsed into a valid article."""
 
 
+def section_fields(sections: list[Section]) -> dict:
+    """The Article fields that follow from its sections: them, the whole text and its reading time."""
+    content = "\n\n".join(f"## {s.heading}\n\n{s.content}" for s in sections)
+    minutes = max(1, round(len(content.split()) / WORDS_PER_MINUTE))
+    return {"sections": sections, "content": content, "reading_time_minutes": minutes}
+
+
 class ArticleGenerator:
     """Generates a curated Article from scraped source content using an LLM."""
 
@@ -222,19 +229,15 @@ class ArticleGenerator:
         parsed = self._parse_llm_response(raw_response)
 
         sections = self._build_sections(parsed)
-        content = "\n\n".join(f"## {s.heading}\n\n{s.content}" for s in sections)
-        word_count = len(content.split())
 
         publication_date = publication_date or ist_today()
         return Article(
-            id=f"art_{publication_date.strftime('%Y%m%d')}_{sequence:03d}",
+            id=article_id(publication_date, sequence),
             title=parsed["title"],
             summary=parsed["summary"],
-            content=content,
-            sections=sections,
+            **section_fields(sections),
             citations=self._build_citations(scraped_content, parsed.get("sources"), default_urls=[]),
             publication_date=publication_date,
-            reading_time_minutes=max(1, round(word_count / WORDS_PER_MINUTE)),
             tags=list(parsed.get("tags", [])),
             era=canonical_era(parsed.get("era", "")),
         )
@@ -263,20 +266,16 @@ class ArticleGenerator:
         parsed = self._parse_llm_response(raw_response)
 
         sections = self._build_sections(parsed)
-        content = "\n\n".join(f"## {s.heading}\n\n{s.content}" for s in sections)
-        word_count = len(content.split())
 
         # Same article, not a new one: keep its id and publication_date rather than reminting them.
         return Article(
             id=article.id,
             title=parsed["title"],
             summary=parsed["summary"],
-            content=content,
-            sections=sections,
+            **section_fields(sections),
             citations=self._build_citations(
                 scraped_content, parsed.get("sources"), default_urls=[c.source_url for c in article.citations]),
             publication_date=article.publication_date,
-            reading_time_minutes=max(1, round(word_count / WORDS_PER_MINUTE)),
             tags=list(parsed.get("tags", [])),
             era=canonical_era(parsed.get("era", article.era)),
         )
