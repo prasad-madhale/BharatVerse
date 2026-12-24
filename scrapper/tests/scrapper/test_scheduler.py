@@ -82,6 +82,7 @@ def pipeline():
             patch("scrapper.scheduler.ContentValidator") as validator_cls, \
             patch("scrapper.scheduler.ArticleCritic") as critic_cls, \
             patch("scrapper.scheduler.ImageSourcer") as image_sourcer_cls, \
+            patch("scrapper.scheduler.DraftStore") as drafts_cls, \
             patch("scrapper.scheduler.sleep", new_callable=AsyncMock) as sleep, \
             patch("scrapper.scheduler.ist_today", return_value=TODAY):
         service = service_cls.return_value
@@ -103,7 +104,8 @@ def pipeline():
         image_sourcer = image_sourcer_cls.return_value
         image_sourcer.source_images = AsyncMock(return_value=[])
         yield SimpleNamespace(service=service, topics=topics, scraper=scraper, generator=generator,
-                              validator=validator, critic=critic, image_sourcer=image_sourcer, sleep=sleep)
+                              validator=validator, critic=critic, image_sourcer=image_sourcer, sleep=sleep,
+                              drafts=drafts_cls.return_value)
 
 
 def _row(article_id, status="published"):
@@ -205,11 +207,11 @@ class TestRunDailyPipeline:
     async def test_retries_at_once_on_validation_failure_then_publishes(self, pipeline):
         second = _make_article("art_good")
         pipeline.generator.generate_article.side_effect = [_make_article("art_bad"), second]
-        # (False, ...) for the failed attempt's structural check, then (True, []) twice for the
+        # (False, ...) twice for the failed attempt's structural check and its one rewrite, then (True, []) twice for the
         # second attempt's: once before the critic loop, once again at the top of its round 1
         # (run_critic_loop's own structural check, so it can catch an already-invalid starting
         # article even when the caller didn't just validate it -- see reprocess_articles.py).
-        pipeline.validator.validate.side_effect = [(False, ["too short"]), (True, []), (True, [])]
+        pipeline.validator.validate.side_effect = [(False, ["too short"])] * 2 + [(True, [])] * 2
 
         published = await scheduler.run_daily_pipeline(count=1)
 
@@ -217,6 +219,20 @@ class TestRunDailyPipeline:
         pipeline.service.save_article.assert_awaited_once_with(second)
         pipeline.sleep.assert_not_awaited()  # the draft arrived, so the next one need not wait
         assert published == 1
+
+    async def test_a_short_draft_goes_back_to_the_writer_with_what_is_wrong(self, pipeline):
+        short, longer = _make_article("art_short"), _make_article("art_longer")
+        pipeline.generator.generate_article.return_value = short
+        pipeline.generator.revise_article.return_value = longer
+        pipeline.validator.validate.side_effect = lambda article: (article is longer, ["word count 1152", "era is empty"])
+
+        await scheduler.run_daily_pipeline(count=1)
+
+        pipeline.service.save_article.assert_awaited_once_with(longer)
+        pipeline.generator.generate_article.assert_awaited_once()
+        sent_back = pipeline.generator.revise_article.await_args
+        assert sent_back.args == (short,)
+        assert "word count 1152; era is empty" in sent_back.kwargs["feedback"].issues[0].detail
 
     async def test_skips_topic_when_every_attempt_is_invalid(self, pipeline):
         pipeline.generator.generate_article.side_effect = [_make_article(f"art_bad{n}") for n in range(3)]
@@ -290,13 +306,15 @@ class TestGenerationFailures:
         pipeline.sleep.assert_awaited_once_with(scheduler.GENERATION_BACKOFF_SECONDS)
         pipeline.service.save_article.assert_awaited_once_with(second)
 
-    async def test_an_unreviewed_article_is_never_published(self, pipeline):
+    async def test_an_unreviewed_article_is_never_published_but_kept_as_a_draft(self, pipeline):
         pipeline.critic.review.side_effect = RuntimeError("503 Service Unavailable")
 
         published = await scheduler.run_daily_pipeline(count=1)
 
         pipeline.service.save_article.assert_not_awaited()
         assert published == 0
+        (draft, topic) = pipeline.drafts.save.call_args.args
+        assert topic == "Topic" and draft.review is None and "503 Service Unavailable" in draft.problem
 
     async def test_logs_each_failure_with_its_traceback(self, pipeline, caplog):
         pipeline.generator.generate_article.side_effect = [RuntimeError("429 rate limited"), _make_article()]
@@ -328,6 +346,74 @@ class TestGenerationFailures:
         assert pipeline.generator.generate_article.await_count == 4
         pipeline.service.save_article.assert_awaited_once_with(good)
         assert published == 1
+
+
+class TestRejectedDrafts:
+    @staticmethod
+    def _reject(pipeline, *majors):
+        """One attempt per count: its reviewer finds that many major issues in every round."""
+        issue = _rejected().issues[0]
+        reviews = [CriticReview(approved=False, summary="no", issues=[issue] * count) for count in majors]
+        drafts = [_make_article(f"art_{n}") for n in range(len(majors))]
+        pipeline.generator.generate_article.side_effect = drafts
+        pipeline.generator.revise_article.side_effect = lambda article, **_: article
+        pipeline.critic.review.side_effect = [
+            review.model_copy() for review in reviews for _ in range(scheduler.CRITIC_MAX_ROUNDS)]
+        return drafts
+
+    async def test_keeps_the_draft_with_the_fewest_major_issues_and_publishes_nothing(self, pipeline):
+        drafts = self._reject(pipeline, 3, 1, 2)
+
+        published = await scheduler.run_daily_pipeline(count=1)
+
+        assert published == 0
+        pipeline.service.save_article.assert_not_awaited()
+        pipeline.drafts.save.assert_called_once()
+        assert pipeline.drafts.save.call_args.args[0].article is drafts[1]
+
+    async def test_a_reviewer_failing_later_on_loses_neither_the_revision_nor_the_earlier_notes(self, pipeline):
+        revised = _make_article("art_revised")
+        pipeline.generator.revise_article.side_effect = [revised] * 3
+        pipeline.critic.review.side_effect = [_rejected("invented facts"), RuntimeError("503")] * 3
+
+        await scheduler.run_daily_pipeline(count=1)
+
+        draft = pipeline.drafts.save.call_args.args[0]
+        assert draft.article is revised
+        assert draft.review.summary == "invented facts"
+        assert draft.changed_since_review and "503" in draft.problem
+
+    async def test_a_revision_that_breaks_the_text_leaves_the_draft_it_was_made_from(self, pipeline):
+        drafts = self._reject(pipeline, 1, 1, 1)
+        pipeline.generator.revise_article.side_effect = lambda article, **_: _make_article("art_cut_short")
+        pipeline.validator.validate.side_effect = lambda article: (article.id != "art_cut_short", ["too short"])
+
+        await scheduler.run_daily_pipeline(count=1)
+
+        draft = pipeline.drafts.save.call_args.args[0]
+        assert draft.article is drafts[0] and not draft.changed_since_review
+
+    async def test_a_failed_image_check_does_not_lose_the_text_review(self, pipeline):
+        pipeline.image_sourcer.source_images.return_value = [_image()]
+        pipeline.critic.review_image_cohesion.side_effect = RuntimeError("503")
+
+        await scheduler.run_daily_pipeline(count=1)
+
+        assert pipeline.drafts.save.call_args.args[0].review.approved
+
+    async def test_keeps_none_when_a_later_attempt_is_approved(self, pipeline):
+        pipeline.generator.revise_article.side_effect = lambda article, **_: article
+        pipeline.critic.review.side_effect = [_rejected() for _ in range(scheduler.CRITIC_MAX_ROUNDS)] + [_approved()]
+
+        assert await scheduler.run_daily_pipeline(count=1) == 1
+        pipeline.drafts.save.assert_not_called()
+
+    async def test_a_draft_that_cannot_be_kept_does_not_stop_the_batch(self, pipeline, caplog):
+        self._reject(pipeline, 1, 1, 1)
+        pipeline.drafts.save.side_effect = RuntimeError("storage down")
+
+        assert await scheduler.run_daily_pipeline(count=1) == 0
+        assert "Could not keep a draft of 'Topic'" in caplog.text
 
 
 class TestUnexpectedFailures:
@@ -371,20 +457,20 @@ class TestQualityMetrics:
 
     async def test_logs_them_for_an_article_that_is_rejected_too(self, pipeline, caplog):
         pipeline.generator.generate_article.side_effect = [_real_article(words=900), _real_article(words=1800)]
-        pipeline.validator.validate.side_effect = [
-            (False, ["word count 900 outside allowed range"]), (True, []), (True, []),
-        ]
+        pipeline.generator.revise_article.return_value = _real_article(words=950)
+        pipeline.validator.validate.side_effect = [(False, ["word count outside allowed range"])] * 2 + [(True, [])] * 2
 
         with caplog.at_level(logging.INFO, logger="scrapper.scheduler"):
             await scheduler.run_daily_pipeline(count=1)
 
         first, second = [r for r in caplog.records if hasattr(r, "word_count")]
-        assert (first.levelno, first.word_count, first.attempt, first.valid) == (logging.WARNING, 900, 1, False)
+        assert (first.levelno, first.word_count, first.attempt, first.valid) == (logging.WARNING, 950, 1, False)
         assert (second.levelno, second.word_count, second.attempt, second.valid) == (logging.INFO, 1800, 2, True)
 
     async def test_times_each_attempt_separately(self, pipeline, caplog):
         pipeline.generator.generate_article.side_effect = [_real_article(), _real_article()]
-        pipeline.validator.validate.side_effect = [(False, ["too short"]), (True, []), (True, [])]
+        pipeline.generator.revise_article.return_value = _real_article()
+        pipeline.validator.validate.side_effect = [(False, ["too short"])] * 2 + [(True, [])] * 2
 
         with caplog.at_level(logging.INFO, logger="scrapper.scheduler"), \
                 patch("scrapper.scheduler.perf_counter", side_effect=[0.0, 2.0, 10.0, 17.0]):

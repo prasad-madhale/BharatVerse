@@ -65,7 +65,7 @@ parts. A failed run opens an issue labelled `pipeline-failure`, or comments on t
    are those and the Wikipedia page (if it names none that was scraped: all of them, or in a revision, the draft's); the
    reading time comes from the word count.
 4. **Check** (`content_validator.py`): a title and summary, 1,300 to 2,200 words, at least 3 sections and 1 citation,
-   an era from the list -- cheap and structural; it cannot check facts.
+   an era from the list -- cheap and structural; it cannot check facts. A draft that fails goes back to the writer once.
 5. **Images** (`image_sourcing.py`, skipped if `IMAGE_SOURCING_ENABLED=false`): sources up to 3 images (1 featured,
    2 inline) from the topic's own Wikipedia page, which is already curated for relevance since every topic is chosen
    to match a real Wikipedia title, before the critic reviews the draft -- so the critic can actually judge them (see
@@ -83,7 +83,8 @@ parts. A failed run opens an issue labelled `pipeline-failure`, or comments on t
    re-source (excluding whatever was just rejected) addresses a cohesion one, both in the same round if needed, up
    to `CRITIC_MAX_ROUNDS` (4, i.e. up to 3 revisions) times in `scheduler.py`; a revision that fails the structural
    check ends the round early. Images still rejected in the last round are dropped, so an approved text is published
-   with fewer images or none. There is still no human review.
+   with fewer images or none. There is no human review of an approved article; one it never approves is kept as a
+   draft (below).
 7. **Publish** (`backend/services/article_service.py`): the content JSON (and `images`) goes to the `articles`
    Storage bucket and the metadata to the `articles` table, keyed by id, so publishing again replaces both. Each
    version of the content is a new file named by its hash; the row moves to it, then the old file is deleted, so a
@@ -99,10 +100,22 @@ so a rejected reprocess, or one that would leave the article without its images,
 instead gives each article without a listed era one, picked from its title and summary in one short LLM call, with no
 re-scrape or review.
 
-Up to 3 attempts per topic: an error while writing or reviewing waits 5 s, then 10 s; a failed structural check or a
-critic that never approves retries with a fresh generation at once. Every attempt logs its word, section and citation
-counts, and (once past the structural check) the critic's round count and verdict. One topic failing never stops the
-rest of the batch.
+Up to 3 attempts per topic: an error while writing or reviewing waits 5 s, then 10 s; a draft that still fails the
+structural check after its rewrite, or a critic that never approves, retries with a fresh generation at once. Every
+attempt logs its word, section and citation counts, and (once past the structural check) the critic's round count and
+verdict. One topic failing never stops the rest of the batch.
+
+When every attempt fails, the best draft that passed the structural check is kept for you (`drafts.py`), and the run still
+counts as failed. It goes to a private Storage bucket, `article-drafts`, created on first use, and never to the `articles`
+table, so no date can make it public; nothing is kept if the public key could read that bucket. To use one:
+
+1. **Read** `<name>.md` in Supabase under Storage > article-drafts: the text, then why it was not published, its
+   sources and its pictures.
+2. **Fix** it, if needed: download the file, change anything above the marker line, delete the lines of any sources or
+   pictures to leave out, and upload it under the same name, choosing to replace the old file.
+3. **Publish** it: run the "Publish a draft" workflow with the file name and, to schedule it, a day; or `python
+   scrapper/publish_draft.py NAME [--publish-on YYYY-MM-DD]`. It goes out as you left it, with no further review, and
+   the draft is deleted. To discard a draft, delete its `.md` and `.json` files.
 
 ## Adding a source
 

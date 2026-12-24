@@ -53,9 +53,11 @@ migrations, and the redesigned app has run against it on an Android phone.
   or one that would leave the article without its images, just leaves it as it was. The service-role client publishes
   the result: the content to a new file named by its hash, then the row, then the old file is deleted, so a save that
   fails part way leaves the article as it was and no CDN serves a stale copy. An error while writing or reviewing
-  retries with backoff, and one bad topic never stops the
-  batch. The daily GitHub Actions workflow runs on demand only: its schedule stays commented out until the output is
-  trusted over more unattended runs, so do not enable it without deciding that first. The daily workflow runs on Google
+  retries with backoff, and one bad topic never stops the batch. A topic whose every draft fails review leaves its
+  best one in the private `article-drafts` bucket, never in `articles`, for the owner to read, edit and publish with
+  the "Publish a draft" workflow (see the scrapper README). The daily GitHub Actions workflow runs on demand only: its
+  schedule stays commented out until the output is trusted over more unattended runs, so do not enable it without
+  deciding that first. The daily workflow runs on Google
   AI Studio's free tier with the owner's own key (Gemma 4 writes; Gemini 4 Hydrogen, a different model, reviews the
   text; Flash-Lite checks every image, since one call per image ran into Flash's free rate limit; each has a free
   fallback model for when its own stays busy; OpenRouter's paid models are the last resort), and a failed run opens or

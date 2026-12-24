@@ -1,0 +1,47 @@
+name: Publish a draft
+
+# Run by hand only: publishes an article the daily pipeline kept back because its review failed. Read it, and edit it if
+# needed, in Supabase first: Storage > article-drafts.
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "The draft's file name in the article-drafts bucket"
+        required: true
+      publish_on:
+        description: "The day it goes live, YYYY-MM-DD (empty: today in India)"
+        default: ""
+
+permissions:
+  contents: read
+
+# Shared with the daily pipeline: both number a day's articles from the ones already saved
+concurrency:
+  group: daily-pipeline
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r scrapper/requirements.txt
+        pip install -r backend/requirements.txt
+
+    - name: Publish the draft
+      run: python scrapper/publish_draft.py "$DRAFT" ${PUBLISH_ON:+--publish-on "$PUBLISH_ON"}
+      env:
+        DRAFT: ${{ inputs.draft }}
+        PUBLISH_ON: ${{ inputs.publish_on }}
+        SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
