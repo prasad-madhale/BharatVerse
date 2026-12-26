@@ -73,7 +73,7 @@ ERAS = {
 def build(article_id, published, title, summary, tags, sections, citations):
     body = "\n\n".join(f"## {heading}\n\n{text}" for heading, text in sections)
     return Article(id=article_id, title=title, summary=summary, content=body, publication_date=published,
-                   reading_time_minutes=12, tags=tags, citations=citations, era=ERAS[article_id],
+                   reading_time_minutes=12, tags=tags, citations=citations, era=ERAS[article_id], topic=citations[0].text,
                    sections=[Section(heading=h, content=t, order=i + 1) for i, (h, t) in enumerate(sections)])
 
 

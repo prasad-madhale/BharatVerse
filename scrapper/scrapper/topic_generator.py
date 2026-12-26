@@ -2,7 +2,7 @@
 LLM-powered topic selection for the BharatVerse content pipeline.
 
 Asks an LLM (via common.llm_provider) to propose fresh, well-documented
-Indian history topics, explicitly avoiding anything already published, so
+Indian history topics, explicitly avoiding anything already covered, so
 the daily scheduler doesn't need a hand-curated topic list.
 """
 
@@ -12,8 +12,11 @@ import json_repair
 
 from common.config import get_llm_settings
 from common.llm_provider import LLMProvider, get_llm_provider
+from scrapper.topic_recovery import is_covered
 
 logger = logging.getLogger(__name__)
+
+MAX_REQUESTS = 3  # a request is repeated only for the topics still missing after repeats are dropped
 
 PROMPT_TEMPLATE = """# Role
 You are a topic curator for BharatVerse, an app that publishes one Indian history article per day
@@ -27,7 +30,7 @@ only a few sentences of coverage anywhere).
 
 # Rules
 - Do not propose any topic that duplicates or substantially overlaps with anything in this list of
-  already-published topics: {excluded}
+  topics that already have an article, even under another name: {covered}
 - Vary era and theme across the {count} topic(s) if more than one is requested (do not propose
   several topics from the same dynasty/decade back to back).
 - Each topic must be specific enough to scope a single article (e.g. "Battle of Plassey", not
@@ -49,42 +52,57 @@ class TopicGenerationError(Exception):
 
 
 class TopicGenerator:
-    """Proposes fresh article topics using an LLM, avoiding already-published ones."""
+    """Proposes fresh article topics using an LLM, avoiding already-covered ones."""
 
     def __init__(self, llm_provider: LLMProvider | None = None):
         self.llm_provider = llm_provider or get_llm_provider()
         self.max_tokens = get_llm_settings().generation_max_tokens
 
-    async def generate_topics(self, count: int, exclude_titles: list[str]) -> list[str]:
+    async def generate_topics(self, count: int, covered_topics: list[str]) -> list[str]:
         """
-        Propose `count` fresh topics, avoiding anything in `exclude_titles`.
+        Propose up to `count` fresh topics, none of them in `covered_topics` or proposed twice.
+
+        The LLM is told what is covered but can still repeat it, so repeats are dropped and replacements asked for.
+        Fewer than `count` come back if those run out: a repeat never costs the fresh topics.
 
         Args:
             count: Number of topics to propose.
-            exclude_titles: Titles of already-published articles to avoid repeating.
+            covered_topics: Topics of the articles already written.
 
         Returns:
-            A list of `count` topic strings.
+            A list of 1 to `count` topic strings.
 
         Raises:
-            TopicGenerationError: If the LLM response can't be parsed into the
-                expected shape, or doesn't contain enough topics.
+            TopicGenerationError: If there is no fresh topic, or no usable LLM
+                response before one is found.
         """
-        prompt = self._build_prompt(count, exclude_titles)
+        topics: list[str] = []
+        for _ in range(MAX_REQUESTS):
+            try:
+                proposed = await self._request_topics(count - len(topics), covered_topics + topics)
+            except Exception:
+                if not topics:
+                    raise
+                logger.warning("Asking for replacement topics failed", exc_info=True)
+                break
+            for topic in proposed:
+                if is_covered(topic, covered_topics + topics):
+                    logger.warning(f"Dropping proposed topic '{topic}': already covered")
+                else:
+                    topics.append(topic)
+            if len(topics) >= count:
+                return topics[:count]
+
+        if not topics:
+            raise TopicGenerationError(f"Requested {count} topic(s) but the LLM proposed no fresh one")
+        logger.warning(f"Requested {count} topic(s) but only {len(topics)} fresh: {topics}")
+        return topics
+
+    async def _request_topics(self, count: int, covered_topics: list[str]) -> list[str]:
+        prompt = PROMPT_TEMPLATE.format(count=count, covered=", ".join(covered_topics) or "(none yet)")
         # The answer is a short JSON list, but a thinking model (Gemma 4 on Google AI Studio) spends its output budget on
         # reasoning first: a fixed 1000 left it nothing to answer with, so this shares the writing ceiling.
-        raw_response = await self.llm_provider.generate_text(prompt, max_tokens=self.max_tokens)
-        topics = self._parse_llm_response(raw_response)
-
-        if len(topics) < count:
-            raise TopicGenerationError(
-                f"Requested {count} topic(s) but LLM returned {len(topics)}: {topics}"
-            )
-        return topics[:count]
-
-    def _build_prompt(self, count: int, exclude_titles: list[str]) -> str:
-        excluded = ", ".join(exclude_titles) if exclude_titles else "(none yet)"
-        return PROMPT_TEMPLATE.format(count=count, excluded=excluded)
+        return self._parse_llm_response(await self.llm_provider.generate_text(prompt, max_tokens=self.max_tokens))
 
     def _parse_llm_response(self, raw_response: str) -> list[str]:
         text = raw_response.strip()

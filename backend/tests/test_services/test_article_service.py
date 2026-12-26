@@ -39,6 +39,7 @@ def make_article(article_id="art_20260703_001"):
         publication_date=date(2026, 7, 3),
         reading_time_minutes=13,
         tags=["mauryan-empire", "ancient-india"],
+        topic="Maurya Empire",
     )
 
 
@@ -113,6 +114,7 @@ class TestSaveArticle:
         assert blob["citations"][0]["source_url"] == article.citations[0].source_url
         row = fake.steps[1][1]
         assert row["id"] == "art_20260703_001" and row["date"] == "2026-07-03" and row["title"] == article.title
+        assert row["topic"] == "Maurya Empire"
         assert row["content_file_path"] == path
         assert not {"content", "sections", "created_at", "updated_at"} & set(row)
 
@@ -278,59 +280,30 @@ class TestGetArticleById:
         assert result.images[0].credit == "Jane Doe via Wikimedia Commons"
 
 
-class TestListRecentTitles:
-    @pytest.mark.asyncio
-    @patch("backend.services.article_service.get_supabase")
-    @patch("backend.services.article_service.get_settings")
-    async def test_returns_titles_in_response_order(
-        self, mock_get_settings, mock_get_supabase, mock_settings, mock_supabase_client
-    ):
-        mock_get_settings.return_value = mock_settings
-        mock_get_supabase.return_value.get_admin_client.return_value = mock_supabase_client
-        query = mock_supabase_client.table.return_value.select.return_value.order.return_value.limit.return_value
-        query.execute.return_value.data = [{"title": "Battle of Plassey"}, {"title": "Rani Lakshmibai"}]
+class TestListTopics:
+    ROWS = [{"topic": "Battle of Plassey", "title": "The Great Betrayal"}, {"topic": "", "title": "Rani Lakshmibai"}]
 
-        service = ArticleService()
-        titles = await service.list_recent_titles()
+    @pytest.fixture
+    def wire(self, mock_settings):
+        """The articles table holding ROWS, from an API that returns at most one row at a time."""
+        def one_row_at_a_time(request):
+            offset = int(request.url.params["offset"])
+            return httpx.Response(200, json=self.ROWS[offset:offset + 1])
 
-        assert titles == ["Battle of Plassey", "Rani Lakshmibai"]
+        with patch("backend.services.article_service.get_settings", return_value=mock_settings), \
+                patch("backend.services.article_service.get_supabase") as mock_get_supabase:
+            yield use_wire(mock_get_supabase, one_row_at_a_time, admin=True)
 
     @pytest.mark.asyncio
-    @patch("backend.services.article_service.get_supabase")
-    @patch("backend.services.article_service.get_settings")
-    async def test_passes_limit_and_orders_by_date_descending(
-        self, mock_get_settings, mock_get_supabase, mock_settings, mock_supabase_client
-    ):
-        mock_get_settings.return_value = mock_settings
-        mock_get_supabase.return_value.get_admin_client.return_value = mock_supabase_client
-        query = mock_supabase_client.table.return_value.select.return_value.order.return_value.limit.return_value
-        query.execute.return_value.data = []
-
-        service = ArticleService()
-        await service.list_recent_titles(limit=50)
-
-        mock_supabase_client.table.return_value.select.return_value.order.assert_called_once_with(
-            "date", desc=True
-        )
-        mock_supabase_client.table.return_value.select.return_value.order.return_value.limit.assert_called_once_with(
-            50
-        )
+    async def test_returns_every_topic_or_the_title_without_one_however_few_rows_come_at_once(self, wire):
+        assert await ArticleService().list_topics() == ["Battle of Plassey", "Rani Lakshmibai"]
 
     @pytest.mark.asyncio
-    @patch("backend.services.article_service.get_supabase")
-    @patch("backend.services.article_service.get_settings")
-    async def test_returns_empty_list_when_no_articles(
-        self, mock_get_settings, mock_get_supabase, mock_settings, mock_supabase_client
-    ):
-        mock_get_settings.return_value = mock_settings
-        mock_get_supabase.return_value.get_admin_client.return_value = mock_supabase_client
-        query = mock_supabase_client.table.return_value.select.return_value.order.return_value.limit.return_value
-        query.execute.return_value.data = []
+    async def test_reads_the_pages_in_a_fixed_order_and_leaves_no_article_out(self, wire):
+        await ArticleService().list_topics()
 
-        service = ArticleService()
-        titles = await service.list_recent_titles()
-
-        assert titles == []
+        params = dict(wire.requests[-1].url.params)
+        assert params == {"select": "topic,title", "order": "id", "offset": "2", "limit": "1000"}
 
 
 class TestListIdsMissingImages:

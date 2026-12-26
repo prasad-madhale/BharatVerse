@@ -28,6 +28,7 @@ from common.logging_config import configure_logging  # noqa: E402
 from common.publishing import article_id, ist_today, next_sequence  # noqa: E402
 from scrapper.content_validator import ContentValidator  # noqa: E402
 from scrapper.drafts import DraftError, DraftStore  # noqa: E402
+from scrapper.topic_recovery import is_covered, recover_topic  # noqa: E402
 
 logger = logging.getLogger("publish_draft")  # not __name__, which is "__main__" when run directly
 
@@ -44,9 +45,15 @@ async def publish(name: str, publish_on: date | None = None) -> str:
     if not valid:
         logger.warning(f"Publishing '{article.title}' as asked, though it misses the pipeline's own bar: {issues}")
 
+    topic = recover_topic(article)
+    if is_covered(topic, await article_service.list_topics()):
+        logger.warning(f"Publishing '{article.title}' as asked, though '{topic}' already has an article")
+
     # Numbered afresh: another article may have taken the draft's own id since
     schedule = await article_service.list_schedule(day)
-    article = article.model_copy(update={"id": article_id(day, next_sequence(schedule, day)), "publication_date": day})
+    article = article.model_copy(update={
+        "id": article_id(day, next_sequence(schedule, day)), "publication_date": day, "topic": topic,
+    })
     await article_service.save_article(article)
     try:
         drafts.delete(name)

@@ -50,6 +50,7 @@ class TestBackfill:
         saved_article = services.service.save_article.await_args.args[0]
         assert saved_article.images[0].url == "https://storage.example/0"
         assert saved_article.image_url == "https://storage.example/0"
+        assert saved_article.topic == "Mohenjo-daro"
         assert updated == 1
 
     async def test_all_flag_paginates_through_every_article_instead(self, services):

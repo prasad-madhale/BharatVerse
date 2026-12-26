@@ -24,6 +24,7 @@ from scrapper.drafts import DRAFTS_BUCKET, Draft, DraftStore
 from scrapper.image_sourcing import ImageSourcer
 from scrapper.models.article import ScrapedContent
 from scrapper.topic_generator import TopicGenerator
+from scrapper.topic_recovery import is_covered, source_topic
 from scrapper.web_scraper import WebScraper
 
 logger = logging.getLogger(__name__)
@@ -56,19 +57,23 @@ async def run_daily_pipeline(count: int = 1, publish_on: date | None = None, bac
     schedule = await article_service.list_schedule(min(publish_on or today, today))
     slots = _backlog_slots(schedule, today, backlog) if backlog else _day_slots(schedule, publish_on or today, count)
 
-    existing_titles = await article_service.list_recent_titles()
-    topics = await topic_generator.generate_topics(count=len(slots), exclude_titles=existing_titles)
+    covered_topics = await article_service.list_topics()
+    topics = await topic_generator.generate_topics(count=len(slots), covered_topics=covered_topics)
 
     published = 0
     for topic, (day, sequence) in zip(topics, slots):
         try:
-            published += await _generate_and_publish_one(
+            article = await _generate_and_publish_one(
                 topic, day=day, sequence=sequence, scraper=scraper, generator=generator,
                 validator=validator, critic=critic, image_sourcer=image_sourcer,
-                article_service=article_service,
+                article_service=article_service, covered_topics=covered_topics,
             )
         except Exception:
             logger.exception(f"Unexpected error on '{topic}', skipping")
+            continue
+        if article is not None:
+            published += 1
+            covered_topics = [*covered_topics, article.topic]
     return published
 
 
@@ -100,14 +105,24 @@ async def _generate_and_publish_one(
     critic: ArticleCritic | None,
     image_sourcer: ImageSourcer | None,
     article_service: ArticleService,
-) -> bool:
-    """Returns whether the topic ended in a published article."""
+    covered_topics: list[str],
+) -> Article | None:
+    """Returns the published article, or None if the topic did not end in one."""
     logger.info(f"Scraping '{topic}' from {SOURCES}...")
     scraped = await scraper.search_and_scrape(topic, sources=SOURCES)
     if not scraped:
         logger.warning(f"No content scraped for '{topic}', skipping")
-        return False
+        return None
     logger.info(f"Scraped {len(scraped)} page(s) for '{topic}'")
+
+    # Another name for a covered topic ("Rani Lakshmibai") shows only now, as the page it led to ("Rani of Jhansi")
+    page_topic = source_topic(scraped)
+    if page_topic is None:
+        logger.warning(f"No Wikipedia page scraped for '{topic}', so it could be a repeat, skipping")
+        return None
+    if is_covered(page_topic, covered_topics):
+        logger.warning(f"'{topic}' is '{page_topic}', which already has an article, skipping")
+        return None
 
     drafts: list[Draft] = []
     article = await _generate_valid_article(
@@ -116,12 +131,12 @@ async def _generate_and_publish_one(
     if article is None:
         logger.error(f"Giving up on '{topic}' after {MAX_GENERATION_ATTEMPTS} attempt(s)")
         _keep_best_draft(drafts, topic)
-        return False
+        return None
 
     await article_service.save_article(article)
     when = "" if day <= ist_today() else f", scheduled for {day.isoformat()}"
     logger.info(f"Published {article.id}: {article.title} ({len(article.images)} image(s){when})")
-    return True
+    return article
 
 
 def _keep_best_draft(drafts: list[Draft], topic: str) -> None:

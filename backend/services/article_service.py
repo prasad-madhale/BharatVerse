@@ -16,6 +16,8 @@ from common.models import Article, ArticleImage, Citation, Section
 
 logger = logging.getLogger(__name__)
 
+TOPICS_PAGE_SIZE = 1000
+
 
 class ArticleService:
     """Saves and retrieves Articles using Supabase Postgres + Storage."""
@@ -71,22 +73,25 @@ class ArticleService:
             return None
         return self.load_article(client, response.data[0])
 
-    async def list_recent_titles(self, limit: int = 200) -> list[str]:
+    async def list_topics(self) -> list[str]:
         """
-        Titles of the most recent articles, most recent first: scheduled and withdrawn ones too.
-
-        Used by the topic generator to avoid proposing a topic that
-        duplicates something already written.
+        The topic of every article, scheduled and withdrawn ones too, so the pipeline does not write about it again; the
+        title of one with no topic recorded.
         """
         client = get_supabase().get_admin_client()
-        response = (
-            client.table("articles")
-            .select("title")
-            .order("date", desc=True)
-            .limit(limit)
-            .execute()
-        )
-        return [row["title"] for row in response.data]
+        topics: list[str] = []
+        # The API caps how many rows it returns at once, so read on until a page is empty
+        while True:
+            response = (
+                client.table("articles")
+                .select("topic,title")
+                .order("id")
+                .range(len(topics), len(topics) + TOPICS_PAGE_SIZE - 1)
+                .execute()
+            )
+            if not response.data:
+                return topics
+            topics += [row["topic"] or row["title"] for row in response.data]
 
     async def list_ids_missing_images(self) -> list[str]:
         """Ids of articles with no featured image, scheduled ones too -- used by backfill_images.py."""
@@ -163,6 +168,7 @@ class ArticleService:
             author=article.author,
             tags=article.tags,
             era=article.era,
+            topic=article.topic,
             image_url=article.image_url,
             content_file_path=content_file_path,
         )
@@ -191,6 +197,7 @@ class ArticleService:
             author=record.author,
             tags=record.tags,
             era=record.era,
+            topic=record.topic,
             image_url=record.image_url,
             created_at=record.created_at,
             updated_at=record.updated_at,

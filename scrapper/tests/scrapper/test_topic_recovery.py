@@ -1,15 +1,13 @@
 """
-Unit tests for topic_recovery.recover_topic.
-
-An article's title is an LLM-written headline, not the real Wikipedia title
-image_sourcing.py (and a re-scrape) need -- recover the real one from the article's own
-Wikipedia citation.
+Unit tests for topic_recovery: an article's topic, from the pages scraped for it or from the
+article itself, and whether a topic already has an article.
 """
 
 from datetime import date, datetime, timezone
 
 from common.models import Article, Citation
-from scrapper.topic_recovery import recover_topic
+from scrapper.models.article import ScrapedContent
+from scrapper.topic_recovery import is_covered, recover_topic, source_topic
 
 
 def make_article(title="Mohenjo-daro", citations=()):
@@ -51,3 +49,31 @@ def test_falls_back_to_the_articles_own_title_with_no_wikipedia_citation():
     ])
 
     assert recover_topic(article) == "A Title With No Wikipedia Source"
+
+
+def test_prefers_the_recorded_topic():
+    article = make_article(citations=[wikipedia_citation()]).model_copy(update={"topic": "Indus Valley Civilisation"})
+
+    assert recover_topic(article) == "Indus Valley Civilisation"
+
+
+def scraped_page(title, source):
+    return ScrapedContent(source_url="https://example.org", title=title, raw_text="...", metadata={"source": source})
+
+
+def test_the_source_topic_is_the_wikipedia_page_title():
+    pages = [scraped_page("Jhansi ki Rani, a novel", "archive_org"), scraped_page("Rani of Jhansi", "wikipedia")]
+
+    assert source_topic(pages) == "Rani of Jhansi"
+
+
+def test_there_is_no_source_topic_without_a_wikipedia_page():
+    assert source_topic([scraped_page("A pamphlet", "archive_org")]) is None
+
+
+def test_a_topic_is_covered_whatever_its_case_and_punctuation():
+    assert is_covered("mohenjo daro", ["Ashoka", "Mohenjo-daro"])
+
+
+def test_a_topic_that_only_shares_words_is_not_covered():
+    assert not is_covered("Battle of Panipat", ["Battle of Plassey"])

@@ -171,6 +171,7 @@ class TestPublishing:
                 patch("publish_draft.configure_logging"):
             service = service_cls.return_value
             service.list_schedule = AsyncMock(return_value=[])
+            service.list_topics = AsyncMock(return_value=[])
             service.save_article = AsyncMock()
             yield service
 
@@ -200,6 +201,18 @@ class TestPublishing:
         with pytest.raises(RuntimeError):
             publish_draft.main([name])
         assert f"{name}.md" in storage.files[DRAFTS_BUCKET]
+
+    def test_warns_that_the_topic_already_has_an_article(self, service, name, caplog):
+        service.list_topics.return_value = ["Battle of Plassey"]
+
+        publish_draft.main([name])
+
+        assert "already has an article" in caplog.text
+
+    def test_records_the_topic_of_a_draft_kept_without_one(self, service, name):
+        publish_draft.main([name])
+
+        assert service.save_article.await_args.args[0].topic == "Battle of Plassey"
 
     def test_a_past_day_is_refused(self, service, name):
         assert publish_draft.main([name, "--publish-on", "2025-12-26"]) == 1
