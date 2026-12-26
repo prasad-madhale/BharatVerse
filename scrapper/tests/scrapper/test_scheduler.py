@@ -78,6 +78,7 @@ def pipeline():
     with patch("scrapper.scheduler.ArticleService") as service_cls, \
             patch("scrapper.scheduler.TopicGenerator") as topics_cls, \
             patch("scrapper.scheduler.WebScraper") as scraper_cls, \
+            patch("scrapper.scheduler.SourceChecker") as checker_cls, \
             patch("scrapper.scheduler.ArticleGenerator") as generator_cls, \
             patch("scrapper.scheduler.ContentValidator") as validator_cls, \
             patch("scrapper.scheduler.ArticleCritic") as critic_cls, \
@@ -93,6 +94,8 @@ def pipeline():
         topics.generate_topics = AsyncMock(return_value=["Topic"])
         scraper = scraper_cls.return_value
         scraper.search_and_scrape = AsyncMock(return_value=["scraped content"])
+        source_checker = checker_cls.return_value
+        source_checker.keep_usable = AsyncMock(side_effect=lambda scraped, topic: scraped)
         generator = generator_cls.return_value
         generator.generate_article = AsyncMock(return_value=_make_article())
         generator.revise_article = AsyncMock(return_value=_make_article("art_revised"))
@@ -103,7 +106,8 @@ def pipeline():
         critic.review_image_cohesion = AsyncMock(return_value=[])
         image_sourcer = image_sourcer_cls.return_value
         image_sourcer.source_images = AsyncMock(return_value=[])
-        yield SimpleNamespace(service=service, topics=topics, scraper=scraper, generator=generator,
+        yield SimpleNamespace(service=service, topics=topics, scraper=scraper, source_checker=source_checker,
+                              generator=generator,
                               validator=validator, critic=critic, image_sourcer=image_sourcer, sleep=sleep,
                               drafts=drafts_cls.return_value)
 
@@ -203,6 +207,15 @@ class TestRunDailyPipeline:
         pipeline.generator.generate_article.assert_not_awaited()
         pipeline.service.save_article.assert_not_awaited()
         assert published == 0
+
+    async def test_writes_only_from_the_sources_the_check_keeps(self, pipeline):
+        pipeline.scraper.search_and_scrape.return_value = ["encyclopedia", "pamphlet"]
+        pipeline.source_checker.keep_usable.side_effect = lambda scraped, topic: scraped[:1]
+
+        await scheduler.run_daily_pipeline(count=1)
+
+        assert pipeline.generator.generate_article.await_args.args == (["encyclopedia"],)
+        assert pipeline.critic.review.await_args.kwargs["scraped_content"] == ["encyclopedia"]
 
     async def test_retries_at_once_on_validation_failure_then_publishes(self, pipeline):
         second = _make_article("art_good")

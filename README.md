@@ -13,7 +13,7 @@ differs from the design, and what still needs a person (hosted-project setup, OA
 |---|---|
 | `bharatverse_app/` | Flutter app: home, article, archive, search, likes, sign-in and password reset, offline reading |
 | `backend/` | FastAPI service over Supabase: articles, search, likes, auth; rate limiting and JSON request logs |
-| `scrapper/` | Content pipeline: scrape (Wikipedia, archive.org, New World Encyclopedia), generate, validate, publish |
+| `scrapper/` | Content pipeline: scrape (Wikipedia, New World Encyclopedia, Indian Culture Portal), generate, validate, publish |
 | `common/` | Shared models, LLM provider and JSON logging |
 | `docs/` | Requirements, design, roadmap and the business requirements document |
 | `scripts/` | Dev helpers, including running the app on a phone ([README](scripts/README.md)) |
