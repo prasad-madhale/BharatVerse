@@ -149,6 +149,11 @@ class Article(BaseModel):
         description="Short label for the historical period covered (e.g. 'Gupta Empire', "
         "'Colonial India'). Empty for articles published before this field existed.",
     )
+    topic: str = Field(
+        default="",
+        description="What it is about: the title of the Wikipedia page it was written from (e.g. 'Battle of Plassey'), "
+        "so the pipeline does not write about it again. Empty if not recorded.",
+    )
     image_url: Optional[str] = Field(
         default=None,
         description="URL of the featured image for the article",

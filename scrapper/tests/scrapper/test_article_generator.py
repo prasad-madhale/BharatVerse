@@ -85,6 +85,14 @@ class TestGenerateArticle:
         assert article.reading_time_minutes >= 1
 
     @pytest.mark.asyncio
+    async def test_records_the_wikipedia_page_title_as_the_topic(self):
+        generator = ArticleGenerator(llm_provider=FakeLLMProvider(VALID_LLM_RESPONSE))
+
+        article = await generator.generate_article([make_scraped_content()], topic="Mauryas")
+
+        assert article.topic == "Mauryan Empire"
+
+    @pytest.mark.asyncio
     async def test_citations_built_from_scraped_content_not_llm(self):
         generator = ArticleGenerator(llm_provider=FakeLLMProvider(VALID_LLM_RESPONSE))
         scraped = [
@@ -331,6 +339,17 @@ class TestReviseArticle:
 
         assert revised.id == draft.id
         assert revised.publication_date == draft.publication_date
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_topic(self):
+        generator = ArticleGenerator(llm_provider=FakeLLMProvider(VALID_LLM_RESPONSE))
+        draft = await generator.generate_article([make_scraped_content()], topic="Mauryas")
+
+        revised = await generator.revise_article(
+            draft, [make_scraped_content()], topic="Mauryas", feedback=make_feedback()
+        )
+
+        assert revised.topic == "Mauryan Empire"
 
     @pytest.mark.asyncio
     async def test_produces_the_revised_content(self):

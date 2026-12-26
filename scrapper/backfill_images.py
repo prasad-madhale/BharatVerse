@@ -8,7 +8,7 @@ Usage (from the repo root or from scrapper/):
     python scrapper/backfill_images.py --resize    # re-host every article's own images at the hosted width
     python backfill_images.py                      # if already inside scrapper/
 
-Re-sources using the article's own Wikipedia citation as the topic -- the article's title is an
+Re-sources using the article's recorded topic (see topic_recovery.py) -- the article's title is an
 LLM-written headline (e.g. "Haldighati, 1576: The Battle Nobody Can Agree On"), not the real
 Wikipedia title it was generated from ("Battle of Haldighati"), and image_sourcing.py's Wikipedia
 lookup needs the real one. No re-scraping, re-generation, or re-review, only the image step runs.
@@ -83,7 +83,7 @@ async def backfill(all_articles: bool = False) -> int:
         if article is None:
             logger.warning(f"{article_id} disappeared, skipping")
             continue
-        topic = recover_topic(article)
+        topic = article.topic = recover_topic(article)  # recorded if it was not yet, so it is never repeated
         try:
             images = await image_sourcer.source_images(article, topic=topic)
         except Exception:

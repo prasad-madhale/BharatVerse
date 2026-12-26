@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS articles (
     author TEXT NOT NULL,
     tags JSONB NOT NULL DEFAULT '[]'::jsonb,  -- JSON array
     era TEXT NOT NULL DEFAULT '',  -- short label, e.g. 'Gupta Empire'; '' for pre-era articles
+    topic TEXT NOT NULL DEFAULT '',  -- the Wikipedia title it was written from, which the pipeline never repeats; '' if not recorded
     image_url TEXT,
     content_file_path TEXT NOT NULL,
     -- The public sees an article from its `date` in India on (a later date schedules it) unless it is 'withdrawn'

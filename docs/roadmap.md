@@ -22,7 +22,8 @@ migrations, and the redesigned app has run against it on an Android phone.
 
 ## What is built
 
-- **Pipeline** (`scrapper/`): an LLM proposes topics that are not yet published; Wikipedia, archive.org, New World
+- **Pipeline** (`scrapper/`): an LLM proposes topics that no article covers yet (each stores the title of its
+  Wikipedia page as its `topic`, and a topic that leads to a covered page is skipped); Wikipedia, archive.org, New World
   Encyclopedia and the Indian Culture Portal are scraped (the Portal's search sits behind bot-detection that blocks
   plain HTTP requests, so it goes through a real browser session, retried with backoff since that interaction is
   measurably flaky; most of its catalog is archival-record metadata with no body text, so only results with real content
@@ -226,15 +227,14 @@ section records the state of the hosted project and of the content runs.
 - **Hosted Supabase project.** Apply schema changes by hand, as a file in `backend/database/migrations/`. Every file
   there has been run on it, as of 2026-10-04: the `era` column, `saved_articles`, search with autocomplete (era included
   in `search_vector`), account deletion and `article_reports`. So has `2026-10-scheduled-publishing.sql`, on
-  2026-12-23: withdraw an article by setting its `status` to `withdrawn` in the table editor. Not yet:
-  `2026-12-private-article-files.sql`; until it is run, anyone holding the app's public key can list the `articles`
-  bucket and read a scheduled or withdrawn story there. Read reports in the table editor (`article_reports`),
-  newest first. An era label with a dash, like Nalanda's "427 CE - 1400 CE", still finds nothing from "Browse by era":
-  search reads " - 1400" as "not 1400". `python scrapper/reprocess_articles.py --eras-only` gives every article an
-  era from the controlled list (launch plan L16 runs it on the hosted project). Supabase permanently
-  deactivates free projects paused for over 90 days, which is how the first project was lost: restore a paused one
-  promptly. Add the app's URL under Authentication > URL Configuration > Redirect URLs for password reset, and keep
-  email confirmation off, or sign-up returns no session.
+  2026-12-23: withdraw an article by setting its `status` to `withdrawn` in the table editor. And
+  `2026-12-private-article-files.sql`, on 2026-12-26. Not yet: `2026-12-article-topic.sql`, without which nothing in
+  `scrapper/` can save an article. Read reports in the table editor (`article_reports`), newest first. An era label with
+  a dash, like Nalanda's "427 CE - 1400 CE", still finds nothing from "Browse by era": search reads " - 1400" as "not
+  1400". `python scrapper/reprocess_articles.py --eras-only` gives every article an era from the controlled list (launch
+  plan L16 runs it on the hosted project). Supabase permanently deactivates free projects paused for over 90 days, which
+  is how the first project was lost: restore a paused one promptly. Add the app's URL under Authentication > URL
+  Configuration > Redirect URLs for password reset, and keep email confirmation off, or sign-up returns no session.
 - **OAuth.** Google and Facebook app registration has days of review lead time and has not been started.
 - **Apple Sign-In.** The app redesign's "Continue with Apple" button calls `AuthState.signInWithApple`, which is
   wired to Supabase's real `signInWithOAuth(OAuthProvider.apple)` call path, but it cannot complete until the Apple

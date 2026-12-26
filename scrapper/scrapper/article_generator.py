@@ -23,6 +23,7 @@ from common.publishing import article_id, ist_today
 from scrapper.article_critic import CriticReview
 from scrapper.models.article import ScrapedContent
 from scrapper.source_text import build_source_text
+from scrapper.topic_recovery import source_topic
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +241,7 @@ class ArticleGenerator:
             publication_date=publication_date,
             tags=list(parsed.get("tags", [])),
             era=canonical_era(parsed.get("era", "")),
+            topic=source_topic(scraped_content) or topic,
         )
 
     async def revise_article(
@@ -278,6 +280,7 @@ class ArticleGenerator:
             publication_date=article.publication_date,
             tags=list(parsed.get("tags", [])),
             era=canonical_era(parsed.get("era", article.era)),
+            topic=article.topic,
         )
 
     async def choose_era(self, article: Article) -> str:

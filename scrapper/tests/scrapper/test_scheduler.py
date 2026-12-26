@@ -26,6 +26,7 @@ def _make_article(article_id="art_20260705_001", title="Some Article"):
     article = MagicMock()
     article.id = article_id
     article.title = title
+    article.topic = title
     return article
 
 
@@ -84,9 +85,10 @@ def pipeline():
             patch("scrapper.scheduler.ImageSourcer") as image_sourcer_cls, \
             patch("scrapper.scheduler.DraftStore") as drafts_cls, \
             patch("scrapper.scheduler.sleep", new_callable=AsyncMock) as sleep, \
+            patch("scrapper.scheduler.source_topic", return_value="Topic") as source_topic, \
             patch("scrapper.scheduler.ist_today", return_value=TODAY):
         service = service_cls.return_value
-        service.list_recent_titles = AsyncMock(return_value=[])
+        service.list_topics = AsyncMock(return_value=[])
         service.list_schedule = AsyncMock(return_value=[])
         service.save_article = AsyncMock()
         topics = topics_cls.return_value
@@ -105,7 +107,7 @@ def pipeline():
         image_sourcer.source_images = AsyncMock(return_value=[])
         yield SimpleNamespace(service=service, topics=topics, scraper=scraper, generator=generator,
                               validator=validator, critic=critic, image_sourcer=image_sourcer, sleep=sleep,
-                              drafts=drafts_cls.return_value)
+                              drafts=drafts_cls.return_value, source_topic=source_topic)
 
 
 def _row(article_id, status="published"):
@@ -157,7 +159,7 @@ class TestScheduling:
 
         published = await scheduler.run_daily_pipeline(backlog=3)
 
-        pipeline.topics.generate_topics.assert_awaited_once_with(count=3, exclude_titles=[])
+        pipeline.topics.generate_topics.assert_awaited_once_with(count=3, covered_topics=[])
         assert _published_on(pipeline) == [(date(2026, 10, 8), 2), (date(2026, 10, 9), 1), (date(2026, 10, 10), 1)]
         assert published == 3
 
@@ -170,14 +172,14 @@ class TestScheduling:
 
 class TestRunDailyPipeline:
     async def test_happy_path_generates_and_publishes_one_article(self, pipeline):
-        pipeline.service.list_recent_titles.return_value = ["Old Topic"]
+        pipeline.service.list_topics.return_value = ["Old Topic"]
         pipeline.topics.generate_topics.return_value = ["New Topic"]
         article = _make_article()
         pipeline.generator.generate_article.return_value = article
 
         published = await scheduler.run_daily_pipeline(count=1)
 
-        pipeline.topics.generate_topics.assert_awaited_once_with(count=1, exclude_titles=["Old Topic"])
+        pipeline.topics.generate_topics.assert_awaited_once_with(count=1, covered_topics=["Old Topic"])
         pipeline.scraper.search_and_scrape.assert_awaited_once_with("New Topic", sources=scheduler.SOURCES)
         pipeline.generator.generate_article.assert_awaited_once_with(
             ["scraped content"], topic="New Topic", sequence=1, publication_date=TODAY)
@@ -194,6 +196,31 @@ class TestRunDailyPipeline:
         assert [call.kwargs["sequence"] for call in calls] == [1, 2]
         assert pipeline.service.save_article.await_count == 2
         assert published == 2
+
+    async def test_skips_another_name_for_a_covered_topic_before_writing(self, pipeline):
+        pipeline.service.list_topics.return_value = ["Rani of Jhansi"]
+        pipeline.topics.generate_topics.return_value = ["Rani Lakshmibai"]
+        pipeline.source_topic.side_effect = ["Rani of Jhansi"]
+
+        published = await scheduler.run_daily_pipeline(count=1)
+
+        pipeline.generator.generate_article.assert_not_awaited()
+        assert published == 0
+
+    async def test_skips_a_topic_whose_wikipedia_page_was_not_scraped(self, pipeline):
+        pipeline.source_topic.return_value = None
+
+        published = await scheduler.run_daily_pipeline(count=1)
+
+        pipeline.generator.generate_article.assert_not_awaited()
+        assert published == 0
+
+    async def test_skips_another_name_for_a_topic_published_earlier_in_the_run(self, pipeline):
+        pipeline.topics.generate_topics.return_value = ["Rani of Jhansi", "Rani Lakshmibai"]
+        pipeline.source_topic.return_value = "Rani of Jhansi"
+        pipeline.generator.generate_article.return_value = _make_article(title="Rani of Jhansi")
+
+        assert await scheduler.run_daily_pipeline(count=2) == 1
 
     async def test_skips_topic_with_no_scraped_content(self, pipeline):
         pipeline.scraper.search_and_scrape.return_value = []

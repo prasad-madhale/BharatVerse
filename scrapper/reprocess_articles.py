@@ -10,7 +10,7 @@ Usage (from the repo root or from scrapper/):
     python scrapper/reprocess_articles.py --eras-only    # only give an era to articles without a listed one
     python reprocess_articles.py           # if already inside scrapper/
 
-Re-scrapes using the article's own Wikipedia citation as the topic (see topic_recovery.py -- the
+Re-scrapes using the article's recorded topic (see topic_recovery.py -- the
 article's title is an LLM-written headline, not the real Wikipedia title), since scraped source
 text is never persisted and the critic's grounding check needs it. Runs the exact same
 run_critic_loop the daily pipeline uses, starting from the article's current images rather than
@@ -122,7 +122,7 @@ async def reprocess(ids: list[str] | None = None) -> int:
     logger.info(f"Reprocessing {len(articles)} article(s)")
     updated = 0
     for article in articles:
-        topic = recover_topic(article)
+        topic = article.topic = recover_topic(article)  # recorded if it was not yet, so it is never repeated
         try:
             scraped = await scraper.search_and_scrape(topic, sources=scheduler.SOURCES)
             if not scraped:

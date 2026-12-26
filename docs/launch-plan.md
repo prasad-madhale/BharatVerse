@@ -436,7 +436,7 @@ versions, so AGENTS.md's one-line install fails (`ResolutionImpossible`), and De
 | L26 | Google sign-in | agent, person | M | | todo |
 | L27 | iOS release | person, agent | L | | todo |
 | L28 | Home categories from real data | agent | M | | todo |
-| L29 | Topic de-duplication beyond the last 200 titles | agent | S | | todo |
+| L29 | Topic de-duplication beyond the last 200 titles | agent | S | | done |
 
 - **L24**: `flutter_native_splash` in the parchment and night colors; Gradle, the Android Gradle plugin and Kotlin
   raised to the versions Flutter's build warnings ask for.
@@ -448,8 +448,9 @@ versions, so AGENTS.md's one-line install fails (`ResolutionImpossible`), and De
 - **L27**: decide PR #12, join the Apple Developer Program, sign in CI, answer App Privacy, ship through TestFlight, and
   add Sign in with Apple if L26 ships there. L07 and L12 already cover the bundle id and the URL scheme.
 - **L28**: a `category` field from a controlled list, like era (or the most common tags), and the chips back on Home.
-- **L29**: topic selection excludes only the last 200 titles (`ArticleService.list_recent_titles`). Store each
-  article's source topic (its Wikipedia title) and exclude by that.
+- **L29**: `articles.topic` holds each article's source topic (its Wikipedia title), and the pipeline never picks one
+  again. Person: run `migrations/2026-12-article-topic.sql` before anything in `scrapper/` next saves an
+  article: every save needs the column.
 
 Then the design handoff's later milestones: M2, a personalization questionnaire in onboarding and a weekly quiz; M3,
 person and topic hubs, and listen and watch versions of a story (the continue-reading bar becomes a mini player); M4

@@ -72,6 +72,11 @@ class TestReprocess:
         services.service.save_article.assert_awaited_once_with(services.article)
         assert updated == 1
 
+    async def test_records_the_topic_of_an_article_without_one(self, services):
+        await reprocess_articles.reprocess()
+
+        assert services.service.save_article.await_args.args[0].topic == "Mohenjo-daro"
+
     async def test_recovers_the_real_topic_via_the_wikipedia_citation_for_the_scrape(self, services):
         services.article.title = "Mohenjo-daro: A City Lost to Time"
 

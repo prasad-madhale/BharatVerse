@@ -25,6 +25,7 @@ class ArticleRecord(BaseModel):
     author: str = "BharatVerse AI"
     tags: list[str] = Field(default_factory=list)
     era: str = ""
+    topic: str = ""
     image_url: Optional[str] = None
     content_file_path: str
     created_at: Optional[datetime] = None

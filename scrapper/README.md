@@ -54,8 +54,10 @@ parts. A failed run opens an issue labelled `pipeline-failure`, or comments on t
 
 ## How a run works
 
-1. **Topics** (`topic_generator.py`): asks the LLM for `--count` topics that match Wikipedia titles, excluding the 200
-   most recent published titles.
+1. **Topics** (`topic_generator.py`): asks the LLM for `--count` topics that match Wikipedia titles and are not the
+   recorded topic of any article, scheduled and withdrawn ones included. A repeat it proposes anyway is dropped and
+   replaced, and one under another name is skipped once its Wikipedia page turns out to be a covered one. So is a topic
+   whose Wikipedia page could not be scraped, since nothing then tells whether it is a repeat.
 2. **Scrape** (`web_scraper.py`, `sources/`): for each topic, one page from each of Wikipedia, archive.org, New World
    Encyclopedia and the Indian Culture Portal, as Markdown through Crawl4AI (or, for the Portal, a real browser
    session directly -- see `sources/indian_culture.py`) and paced by a rate limiter (0.5 requests a second). A source
@@ -114,8 +116,8 @@ table, so no date can make it public; nothing is kept if the public key could re
 2. **Fix** it, if needed: download the file, change anything above the marker line, delete the lines of any sources or
    pictures to leave out, and upload it under the same name, choosing to replace the old file.
 3. **Publish** it: run the "Publish a draft" workflow with the file name and, to schedule it, a day; or `python
-   scrapper/publish_draft.py NAME [--publish-on YYYY-MM-DD]`. It goes out as you left it, with no further review, and
-   the draft is deleted. To discard a draft, delete its `.md` and `.json` files.
+   scrapper/publish_draft.py NAME [--publish-on YYYY-MM-DD]`. It goes out as you left it, with no further review
+   (the log warns if its topic already has an article), and the draft is deleted. To discard a draft, delete its `.md` and `.json` files.
 
 ## Adding a source
 
