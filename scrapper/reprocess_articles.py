@@ -46,6 +46,7 @@ from scrapper.article_critic import ArticleCritic  # noqa: E402
 from scrapper.article_generator import ArticleGenerator  # noqa: E402
 from scrapper.content_validator import ContentValidator  # noqa: E402
 from scrapper.image_sourcing import ImageSourcer  # noqa: E402
+from scrapper.source_checker import SourceChecker  # noqa: E402
 from scrapper.topic_recovery import recover_topic  # noqa: E402
 from scrapper.web_scraper import WebScraper  # noqa: E402
 
@@ -112,6 +113,7 @@ async def reprocess(ids: list[str] | None = None) -> int:
     """Returns how many articles were successfully reprocessed and saved."""
     article_service = ArticleService()
     scraper = WebScraper()
+    source_checker = SourceChecker()
     generator = ArticleGenerator()
     validator = ContentValidator()
     critic = ArticleCritic()
@@ -124,9 +126,10 @@ async def reprocess(ids: list[str] | None = None) -> int:
     for article in articles:
         topic = recover_topic(article)
         try:
-            scraped = await scraper.search_and_scrape(topic, sources=scheduler.SOURCES)
+            scraped = await source_checker.keep_usable(
+                await scraper.search_and_scrape(topic, sources=scheduler.SOURCES), topic)
             if not scraped:
-                logger.warning(f"No content scraped for {article.id} ('{topic}'), skipping")
+                logger.warning(f"No usable content scraped for {article.id} ('{topic}'), skipping")
                 continue
 
             original_image_urls = [image.url for image in article.images]

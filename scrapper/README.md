@@ -38,10 +38,10 @@ python scrapper/scrapper_main.py --publish-on 2026-10-20   # live that day, not 
 python scrapper/scrapper_main.py --backlog 7               # one on each of the next 7 days with no article
 ```
 
-Each run calls the LLM at least three times per article (topic, writing, one editorial review), more if the critic
-asks for a revision, so on a paid provider it costs money -- set `CRITIC_ENABLED=false` to hold it to two. It exits
-0 only if every requested article was published, so a scheduled run that published nothing shows as failed. Logs are
-JSON lines on stdout.
+Each run calls the LLM at least three times per article (topic, writing, one editorial review), once more to
+check the books and Portal page it found, and more if the critic asks for a revision, so on a paid provider it costs money -- set
+`CRITIC_ENABLED=false` to save the reviews. It exits 0 only if every requested article was published, so a scheduled
+run that published nothing shows as failed. Logs are JSON lines on stdout.
 
 [`daily-pipeline.yml`](../.github/workflows/daily-pipeline.yml) runs the same command on demand in GitHub Actions
 (`workflow_dispatch`, whose `backlog` and `publish_on` inputs pass those options) with the secrets `GEMINI_API_KEY`,
@@ -56,10 +56,14 @@ parts. A failed run opens an issue labelled `pipeline-failure`, or comments on t
 
 1. **Topics** (`topic_generator.py`): asks the LLM for `--count` topics that match Wikipedia titles, excluding the 200
    most recent published titles.
-2. **Scrape** (`web_scraper.py`, `sources/`): for each topic, one page from each of Wikipedia, archive.org, New World
-   Encyclopedia and the Indian Culture Portal, as Markdown through Crawl4AI (or, for the Portal, a real browser
-   session directly -- see `sources/indian_culture.py`) and paced by a rate limiter (0.5 requests a second). A source
-   that fails is logged and skipped; a topic with no content at all is skipped.
+2. **Scrape** (`web_scraper.py`, `sources/`): for each topic, one page from each of Wikipedia, New World Encyclopedia
+   and the Indian Culture Portal, as Markdown through Crawl4AI (or, for the Portal, a real browser session directly
+   -- see `sources/indian_culture.py`), and excerpts from up to 5 library books on Archive.org
+   (`sources/archive_org.py` searches inside its scanned books and reads their text). Requests are paced (0.5 a
+   second). One that fails is logged and skipped. The books and the Portal page come from a keyword search, so one
+   LLM call (`source_checker.py`, on the writer's model) drops those that are off-topic or unfit to cite, such as
+   fiction or propaganda, and keeps only the best book; if the check fails, all of them are dropped. A topic with no
+   content left is skipped.
 3. **Write** (`article_generator.py`): the LLM produces the title, summary, sections, tags and era (one of
    `common/eras.py`'s) from up to 15,000 characters of source text. It also names the sources it used, and the citations
    are those and the Wikipedia page (if it names none that was scraped: all of them, or in a revision, the draft's); the

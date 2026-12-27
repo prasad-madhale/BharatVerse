@@ -22,13 +22,19 @@ migrations, and the redesigned app has run against it on an Android phone.
 
 ## What is built
 
-- **Pipeline** (`scrapper/`): an LLM proposes topics that are not yet published; Wikipedia, archive.org, New World
+- **Pipeline** (`scrapper/`): an LLM proposes topics that are not yet published; Wikipedia, Archive.org, New World
   Encyclopedia and the Indian Culture Portal are scraped (the Portal's search sits behind bot-detection that blocks
   plain HTTP requests, so it goes through a real browser session, retried with backoff since that interaction is
-  measurably flaky; most of its catalog is archival-record metadata with no body text, so only results with real content
-  are kept). Every request carries one descriptive User-Agent (`scrapper/user_agent.py`), and a page is fetched only if
-  its site's robots.txt allows that agent (requirement 1.5); a robots.txt that answers with a server error or not at all
-  allows nothing for that run, as RFC 9309 says. Then an LLM writes the article; `ContentValidator`'s structural checks (length, sections, citations) gate it,
+  measurably flaky; most of its catalog is archival-record metadata with no body text, so only results with real
+  content are kept). Every request carries one descriptive User-Agent (`scrapper/user_agent.py`), and a page is fetched
+  only if its site's robots.txt allows that agent (requirement 1.5); a robots.txt that answers with a server error or
+  not at all allows nothing for that run, as RFC 9309 says. From Archive.org it takes books in library collections,
+  never an item's landing page (all it read before, which is site menus) or an anonymous upload (an open search once
+  matched an antisemitic pamphlet to the Battle of Plassey): its full-text search finds English books that mention the
+  topic, and the stretch of each that says most about it is offered. That search is often down for a minute, so it is
+  retried with backoff, then replaced by a search of titles. The books and the Portal page, found by keyword, are kept
+  only if an LLM finds them on topic and fit to cite, and only the best book is used (`source_checker.py`). Then an LLM
+  writes the article; `ContentValidator`'s structural checks (length, sections, citations) gate it,
   `image_sourcing.py` attaches up to 3 images (1 featured, 2 inline) from the topic's own Wikipedia page (already
   curated for relevance, since topics are chosen to match real Wikipedia titles), falling back to a Wikimedia Commons
   keyword search -- vision-checked for relevance, unlike the Wikipedia-sourced images -- when that page has too few,
@@ -226,9 +232,9 @@ section records the state of the hosted project and of the content runs.
 - **Hosted Supabase project.** Apply schema changes by hand, as a file in `backend/database/migrations/`. Every file
   there has been run on it, as of 2026-10-04: the `era` column, `saved_articles`, search with autocomplete (era included
   in `search_vector`), account deletion and `article_reports`. So has `2026-10-scheduled-publishing.sql`, on
-  2026-12-23: withdraw an article by setting its `status` to `withdrawn` in the table editor. Not yet:
-  `2026-12-private-article-files.sql`; until it is run, anyone holding the app's public key can list the `articles`
-  bucket and read a scheduled or withdrawn story there. Read reports in the table editor (`article_reports`),
+  2026-12-23: withdraw an article by setting its `status` to `withdrawn` in the table editor. And
+  `2026-12-private-article-files.sql`, on 2026-12-25: the app's public key can no longer list the article files. Read
+  reports in the table editor (`article_reports`),
   newest first. An era label with a dash, like Nalanda's "427 CE - 1400 CE", still finds nothing from "Browse by era":
   search reads " - 1400" as "not 1400". `python scrapper/reprocess_articles.py --eras-only` gives every article an
   era from the controlled list (launch plan L16 runs it on the hosted project). Supabase permanently

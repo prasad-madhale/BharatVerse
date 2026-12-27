@@ -23,6 +23,7 @@ from scrapper.content_validator import ContentValidator, article_metrics
 from scrapper.drafts import DRAFTS_BUCKET, Draft, DraftStore
 from scrapper.image_sourcing import ImageSourcer
 from scrapper.models.article import ScrapedContent
+from scrapper.source_checker import SourceChecker
 from scrapper.topic_generator import TopicGenerator
 from scrapper.web_scraper import WebScraper
 
@@ -47,6 +48,7 @@ async def run_daily_pipeline(count: int = 1, publish_on: date | None = None, bac
     article_service = ArticleService()
     topic_generator = TopicGenerator()
     scraper = WebScraper()
+    source_checker = SourceChecker()
     generator = ArticleGenerator()
     validator = ContentValidator()
     critic = ArticleCritic() if get_llm_settings().critic_enabled else None
@@ -63,7 +65,8 @@ async def run_daily_pipeline(count: int = 1, publish_on: date | None = None, bac
     for topic, (day, sequence) in zip(topics, slots):
         try:
             published += await _generate_and_publish_one(
-                topic, day=day, sequence=sequence, scraper=scraper, generator=generator,
+                topic, day=day, sequence=sequence, scraper=scraper,
+                source_checker=source_checker, generator=generator,
                 validator=validator, critic=critic, image_sourcer=image_sourcer,
                 article_service=article_service,
             )
@@ -95,6 +98,7 @@ async def _generate_and_publish_one(
     day: date,
     sequence: int,
     scraper: WebScraper,
+    source_checker: SourceChecker,
     generator: ArticleGenerator,
     validator: ContentValidator,
     critic: ArticleCritic | None,
@@ -103,11 +107,11 @@ async def _generate_and_publish_one(
 ) -> bool:
     """Returns whether the topic ended in a published article."""
     logger.info(f"Scraping '{topic}' from {SOURCES}...")
-    scraped = await scraper.search_and_scrape(topic, sources=SOURCES)
+    scraped = await source_checker.keep_usable(await scraper.search_and_scrape(topic, sources=SOURCES), topic)
     if not scraped:
-        logger.warning(f"No content scraped for '{topic}', skipping")
+        logger.warning(f"No usable content scraped for '{topic}', skipping")
         return False
-    logger.info(f"Scraped {len(scraped)} page(s) for '{topic}'")
+    logger.info(f"Using {len(scraped)} page(s) for '{topic}'")
 
     drafts: list[Draft] = []
     article = await _generate_valid_article(

@@ -43,6 +43,7 @@ def _approved(article, rounds=1):
 def services():
     with patch("reprocess_articles.ArticleService") as service_cls, \
             patch("reprocess_articles.WebScraper") as scraper_cls, \
+            patch("reprocess_articles.SourceChecker") as checker_cls, \
             patch("reprocess_articles.ArticleGenerator") as generator_cls, \
             patch("reprocess_articles.ContentValidator"), \
             patch("reprocess_articles.ArticleCritic"), \
@@ -53,7 +54,8 @@ def services():
         service.list_recent_articles = AsyncMock(side_effect=[[article], []])
         service.save_article = AsyncMock()
         scraper = scraper_cls.return_value
-        scraper.search_and_scrape = AsyncMock(return_value=["scraped content"])
+        scraper.search_and_scrape = AsyncMock(return_value=["scraped content", "pamphlet"])
+        checker_cls.return_value.keep_usable = AsyncMock(side_effect=lambda scraped, topic: scraped[:1])
         run_critic_loop.return_value = _approved(article)
         generator = generator_cls.return_value
         generator.choose_era = AsyncMock(return_value="Indus Valley")
@@ -68,6 +70,7 @@ class TestReprocess:
         # scheduled articles too, so one can be fixed before its day
         assert services.service.list_recent_articles.await_args.kwargs["include_unpublished"] is True
         services.scraper.search_and_scrape.assert_awaited_once()
+        assert services.run_critic_loop.await_args.args[1] == ["scraped content"]  # what the source check kept
         services.run_critic_loop.assert_awaited_once()
         services.service.save_article.assert_awaited_once_with(services.article)
         assert updated == 1
