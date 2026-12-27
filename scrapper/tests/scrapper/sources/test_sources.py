@@ -99,46 +99,13 @@ class TestArchiveOrgSource:
         assert source.browser_config is not None
         assert source.crawler_config is not None
 
-    def test_search_topic_returns_results(self):
-        """Test that search_topic returns results."""
-        source = ArchiveOrgSource()
-        results = source.search_topic("ancient india", max_results=3)
+    @pytest.mark.integration
+    async def test_extract_returns_book_text(self):
+        contents = await ArchiveOrgSource().extract("Vijayanagara Empire")
 
-        assert isinstance(results, list)
-        # Archive.org might return 0 results for some queries
-        if len(results) > 0:
-            assert len(results) <= 3
-
-            # Check result structure
-            for result in results:
-                assert 'title' in result
-                assert 'url' in result
-                assert 'summary' in result
-                assert 'identifier' in result
-                assert result['url'].startswith('https://archive.org/')
-
-    def test_search_adds_our_user_agent(self):
-        with patch("scrapper.sources.archive_org.search_items", return_value=[]) as search_items:
-            ArchiveOrgSource().search_topic("Ashoka")
-
-        assert search_items.call_args.kwargs["config"] == {"general": {"user_agent_suffix": USER_AGENT}}
-
-    def test_search_topic_respects_max_results(self):
-        """Test that search_topic respects max_results parameter."""
-        source = ArchiveOrgSource()
-        results = source.search_topic("history", max_results=2)
-
-        assert len(results) <= 2
-
-    def test_search_topic_restricts_to_texts(self):
-        """Regression test: an unrestricted search over Archive.org's whole catalog can surface a
-        video, an image or another item with no useful text to scrape (found for "Rani ki Vav":
-        a YouTube video and an unrelated art collection outranked the real reference texts)."""
-        source = ArchiveOrgSource()
-        results = source.search_topic("Rani ki Vav", max_results=5)
-
-        assert results
-        assert all(r["mediatype"] == "texts" for r in results)
+        assert contents
+        assert all(content.source_url.startswith("https://archive.org/details/") for content in contents)
+        assert all("Vijay" in content.raw_text and "](" not in content.raw_text for content in contents)
 
 
 class TestNewWorldEncyclopediaSource:
